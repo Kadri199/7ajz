@@ -1,1 +1,140 @@
-const excelInput=document.getElementById("excelFile");const imagesInput=document.getElementById("imagesFile");const excelInfo=document.getElementById("excelInfo");const imagesInfo=document.getElementById("imagesInfo");const preview=document.getElementById("imagePreview");const analyzeBtn=document.getElementById("analyzeBtn");const statusEl=document.getElementById("status");const workbookPanel=document.getElementById("workbookPanel");const sheetList=document.getElementById("sheetList");let excelFile=null;let imageFiles=[];const MAX_EXCEL=10*1024*1024;const MAX_IMAGE=5*1024*1024;const MAX_IMAGES=20;const fmt=n=>n<1048576?(n/1024).toFixed(0)+" KB":(n/1048576).toFixed(1)+" MB";function updateButton(){analyzeBtn.disabled=!(excelFile&&imageFiles.length);if(excelFile&&imageFiles.length)statusEl.textContent="الملفات جاهزة. تم التحقق من الاختيارات."}excelInput.addEventListener("change",async()=>{const f=excelInput.files&&excelInput.files[0];if(!f)return;if(f.size>MAX_EXCEL){alert("حجم ملف Excel يتجاوز 10 MB.");excelInput.value="";return}if(!/\.(xlsx|xls)$/i.test(f.name)){alert("اختر ملف XLS أو XLSX.");return}excelFile=f;excelInfo.classList.remove("hidden");excelInfo.textContent="✓ "+f.name+" — "+fmt(f.size);await inspectWorkbook(f);updateButton()});imagesInput.addEventListener("change",()=>{const chosen=Array.from(imagesInput.files||[]);if(chosen.length>MAX_IMAGES){alert("يمكن اختيار 20 صورة كحد أقصى.");imagesInput.value="";return}const invalid=chosen.find(f=>f.size>MAX_IMAGE);if(invalid){alert("الصورة "+invalid.name+" أكبر من 5 MB.");imagesInput.value="";return}if(chosen.some(f=>!f.type.startsWith("image/"))){alert("توجد ملفات ليست صوراً.");return}imageFiles=chosen;imagesInfo.classList.toggle("hidden",!chosen.length);imagesInfo.textContent=chosen.length+" صور محددة — "+fmt(chosen.reduce((s,f)=>s+f.size,0));preview.replaceChildren();chosen.forEach((f,i)=>{const item=document.createElement("div");const img=document.createElement("img");const tag=document.createElement("span");item.className="preview-item";img.src=URL.createObjectURL(f);img.alt="صورة كشف "+(i+1);tag.textContent=i+1;item.append(img,tag);preview.append(item)});updateButton()});async function inspectWorkbook(file){workbookPanel.classList.add("hidden");sheetList.replaceChildren();if(!window.XLSX){statusEl.textContent="تعذر تحميل مكتبة Excel. تحقق من اتصال الإنترنت ثم أعد المحاولة.";return}try{const data=new Uint8Array(await file.arrayBuffer());const wb=XLSX.read(data,{type:"array"});const names=wb.SheetNames;names.forEach(n=>{const chip=document.createElement("span");chip.className="sheet-chip";chip.textContent="▦ "+n;sheetList.append(chip)});workbookPanel.classList.remove("hidden");statusEl.textContent="تمت قراءة "+names.length+" صفحات من ملف Excel بنجاح."}catch(e){console.error(e);statusEl.textContent="لم نتمكن من قراءة هذا الملف. جرّب حفظه بصيغة XLSX ثم ارفعه مجدداً."}}analyzeBtn.addEventListener("click",()=>{if(!excelFile||!imageFiles.length)return;statusEl.textContent="تم التحقق من الملفات. خدمة قراءة الكتابة اليدوية ومطابقتها على الخادم لم تُربط بعد؛ لن نخمن أي علامة أو نعدّ الملف مكتملاً قبل تفعيلها."});if("serviceWorker"in navigator){window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}))}
+const excelInput=document.getElementById("excelFile");
+const imagesInput=document.getElementById("imagesFile");
+const excelInfo=document.getElementById("excelInfo");
+const imagesInfo=document.getElementById("imagesInfo");
+const preview=document.getElementById("imagePreview");
+const analyzeBtn=document.getElementById("analyzeBtn");
+const statusEl=document.getElementById("status");
+const workbookPanel=document.getElementById("workbookPanel");
+const sheetList=document.getElementById("sheetList");
+const ocrPanel=document.getElementById("ocrPanel");
+const ocrResults=document.getElementById("ocrResults");
+
+// Set this only after deploying the backend. Never put secret API keys here.
+const OCR_API_URL="";
+let excelFile=null;
+let imageFiles=[];
+const MAX_EXCEL=10*1024*1024;
+const MAX_IMAGE=5*1024*1024;
+const MAX_IMAGES=20;
+const fmt=n=>n<1048576?(n/1024).toFixed(0)+" KB":(n/1048576).toFixed(1)+" MB";
+
+function updateButton(){
+  analyzeBtn.disabled=!(excelFile&&imageFiles.length);
+  if(excelFile&&imageFiles.length)statusEl.textContent="الملفات جاهزة. تم التحقق من الاختيارات.";
+}
+
+excelInput.addEventListener("change",async()=>{
+  const f=excelInput.files&&excelInput.files[0];
+  if(!f)return;
+  if(f.size>MAX_EXCEL){alert("حجم ملف Excel يتجاوز 10 MB.");excelInput.value="";return;}
+  if(!/\.(xlsx|xls)$/i.test(f.name)){alert("اختر ملف XLS أو XLSX.");return;}
+  excelFile=f;
+  excelInfo.classList.remove("hidden");
+  excelInfo.textContent="✓ "+f.name+" — "+fmt(f.size);
+  await inspectWorkbook(f);
+  updateButton();
+});
+
+imagesInput.addEventListener("change",()=>{
+  const chosen=Array.from(imagesInput.files||[]);
+  if(chosen.length>MAX_IMAGES){alert("يمكن اختيار 20 صورة كحد أقصى.");imagesInput.value="";return;}
+  const invalid=chosen.find(f=>f.size>MAX_IMAGE);
+  if(invalid){alert("الصورة "+invalid.name+" أكبر من 5 MB.");imagesInput.value="";return;}
+  if(chosen.some(f=>!f.type.startsWith("image/"))){alert("توجد ملفات ليست صوراً.");return;}
+  imageFiles=chosen;
+  imagesInfo.classList.toggle("hidden",!chosen.length);
+  imagesInfo.textContent=chosen.length+" صور محددة — "+fmt(chosen.reduce((s,f)=>s+f.size,0));
+  preview.replaceChildren();
+  chosen.forEach((f,i)=>{
+    const item=document.createElement("div");
+    const img=document.createElement("img");
+    const tag=document.createElement("span");
+    item.className="preview-item";
+    img.src=URL.createObjectURL(f);
+    img.alt="صورة كشف "+(i+1);
+    tag.textContent=i+1;
+    item.append(img,tag);
+    preview.append(item);
+  });
+  updateButton();
+});
+
+async function inspectWorkbook(file){
+  workbookPanel.classList.add("hidden");
+  sheetList.replaceChildren();
+  if(!window.XLSX){statusEl.textContent="تعذر تحميل مكتبة Excel. تحقق من اتصال الإنترنت ثم أعد المحاولة.";return;}
+  try{
+    const data=new Uint8Array(await file.arrayBuffer());
+    const wb=XLSX.read(data,{type:"array"});
+    wb.SheetNames.forEach(n=>{
+      const chip=document.createElement("span");
+      chip.className="sheet-chip";
+      chip.textContent="▦ "+n;
+      sheetList.append(chip);
+    });
+    workbookPanel.classList.remove("hidden");
+    statusEl.textContent="تمت قراءة "+wb.SheetNames.length+" صفحات من ملف Excel بنجاح.";
+  }catch(e){
+    console.error(e);
+    statusEl.textContent="لم نتمكن من قراءة هذا الملف. جرّب حفظه بصيغة XLSX ثم ارفعه مجدداً.";
+  }
+}
+
+function showOcrResults(data){
+  ocrResults.replaceChildren();
+  (data.results||[]).forEach((result,index)=>{
+    const card=document.createElement("article");
+    card.className="ocr-image-result";
+    const heading=document.createElement("strong");
+    heading.textContent=result.image||("الصورة "+(index+1));
+    card.append(heading);
+    if(!result.lines||!result.lines.length){
+      const empty=document.createElement("p");
+      empty.textContent="لم يتمكن OCR من استخراج نص واضح من هذه الصورة.";
+      card.append(empty);
+    }else{
+      result.lines.forEach(line=>{
+        const row=document.createElement("p");
+        const value=document.createElement("span");
+        const confidence=document.createElement("small");
+        value.textContent=line.text;
+        confidence.textContent="ثقة النموذج: "+Math.round((line.confidence||0)*100)+"٪";
+        row.append(value,confidence);
+        card.append(row);
+      });
+    }
+    ocrResults.append(card);
+  });
+  ocrPanel.classList.remove("hidden");
+}
+
+analyzeBtn.addEventListener("click",async()=>{
+  if(!excelFile||!imageFiles.length)return;
+  if(!OCR_API_URL){
+    statusEl.textContent="ملفاتك جاهزة، لكن خادم OCR لم يُنشر بعد. لن نرسل صورك إلى أي خدمة خارجية الآن.";
+    return;
+  }
+  analyzeBtn.disabled=true;
+  analyzeBtn.textContent="جارٍ قراءة الصور…";
+  statusEl.textContent="يتم إرسال الصور إلى خادم 7ajz لقراءتها. قد يستغرق ذلك بعض الوقت في أول تشغيل.";
+  ocrPanel.classList.add("hidden");
+  try{
+    const form=new FormData();
+    imageFiles.forEach(file=>form.append("files",file,file.name));
+    const response=await fetch(OCR_API_URL.replace(/\/$/,"")+"/api/ocr",{method:"POST",body:form});
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(data.detail||"تعذر إكمال قراءة الصور.");
+    showOcrResults(data);
+    statusEl.textContent="انتهت القراءة الأولية. راجع النص بعناية؛ لم تُنقل أي علامة إلى ملف Excel.";
+  }catch(error){
+    statusEl.textContent=error.message||"تعذر الاتصال بخادم OCR. حاول لاحقاً.";
+  }finally{
+    analyzeBtn.disabled=!(excelFile&&imageFiles.length);
+    analyzeBtn.textContent="✦ بدء قراءة الصور ←";
+  }
+});
+
+if("serviceWorker"in navigator){
+  window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}));
+}
