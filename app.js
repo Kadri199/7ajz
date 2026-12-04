@@ -11,7 +11,7 @@ const ocrPanel=document.getElementById("ocrPanel");
 const ocrResults=document.getElementById("ocrResults");
 
 // Set this only after deploying the backend. Never put secret API keys here.
-const OCR_API_URL="";
+const OCR_API_URL="https://sevenajz-ocr.onrender.com";
 let excelFile=null;
 let imageFiles=[];
 const MAX_EXCEL=10*1024*1024;
