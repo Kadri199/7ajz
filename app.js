@@ -16,7 +16,7 @@ let excelFile=null;
 let imageFiles=[];
 const MAX_EXCEL=10*1024*1024;
 const MAX_IMAGE=5*1024*1024;
-const MAX_IMAGES=20;
+const MAX_IMAGES=10;
 const fmt=n=>n<1048576?(n/1024).toFixed(0)+" KB":(n/1048576).toFixed(1)+" MB";
 
 function updateButton(){
@@ -38,7 +38,7 @@ excelInput.addEventListener("change",async()=>{
 
 imagesInput.addEventListener("change",()=>{
   const chosen=Array.from(imagesInput.files||[]);
-  if(chosen.length>MAX_IMAGES){alert("يمكن اختيار 20 صورة كحد أقصى.");imagesInput.value="";return;}
+  if(chosen.length>MAX_IMAGES){alert("يمكن اختيار 10 صور كحد أقصى.");imagesInput.value="";return;}
   const invalid=chosen.find(f=>f.size>MAX_IMAGE);
   if(invalid){alert("الصورة "+invalid.name+" أكبر من 5 MB.");imagesInput.value="";return;}
   if(chosen.some(f=>!f.type.startsWith("image/"))){alert("توجد ملفات ليست صوراً.");return;}
