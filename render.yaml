@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: 7ajz-ocr
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: https://kadri199.github.io
