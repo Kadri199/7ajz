@@ -112,12 +112,14 @@ async def recognize_images(files: list[UploadFile] = File(...)):
                 if not value or confidence < 0:
                     continue
                 key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-                lines_by_key.setdefault(key, []).append(value)
+                entry = lines_by_key.setdefault(key, {"words": [], "confidences": []})
+                entry["words"].append(value)
+                entry["confidences"].append(confidence / 100.0)
 
             lines = [
-                {"text": " ".join(words), "confidence": None}
-                for words in lines_by_key.values()
-                if words
+                {"text": " ".join(entry["words"]), "confidence": round(sum(entry["confidences"]) / len(entry["confidences"]), 4)}
+                for entry in lines_by_key.values()
+                if entry["words"]
             ]
             results.append({
                 "image": upload.filename or f"image-{index}",
