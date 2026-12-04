@@ -5,31 +5,33 @@ Mobile-first Arabic RTL web app for helping teachers transfer handwritten studen
 ## Frontend
 - Arabic mobile interface, no login or registration.
 - XLSX file selection and worksheet-name inspection.
-- Multiple image selection and previews (maximum 20 images, 5 MB each).
+- Multiple image selection and previews (maximum 10 images, 5 MB each).
 - PWA manifest and service worker.
-- OCR preview area prepared; browser calls the OCR server only after its URL is configured.
+- OCR preview area; browser calls the OCR server only after its URL is configured.
 
-## OCR backend prototype
-The `backend/` folder now contains a FastAPI + PaddleOCR Arabic prototype:
+## OCR backend — lightweight test stage
+The `backend/` folder contains a FastAPI API using Tesseract Arabic + English as a lightweight baseline:
 - `GET /health`
 - `POST /api/ocr` with multipart `files`
-- Up to 20 images, 5 MB each, 30 MB total.
-- Raw extracted text lines and model confidence are returned.
-- Images are processed from memory; the application does not intentionally save uploaded photos.
+- Up to 10 images, 5 MB each, 20 MB total.
+- Extracted text lines and estimated OCR confidence are returned.
+- Images are decoded and processed in memory; application code does not intentionally save uploaded photos.
 - A simple per-IP request limit is included.
 
+A Render Blueprint is provided in `render.yaml` for a **Free** Docker web service. The free service sleeps after 15 minutes without traffic and wakes in about a minute. It can be restarted by the host. Do not upgrade to a paid plan.
+
+## Important OCR limitation
+Tesseract is a lightweight baseline and is mainly suited to printed text. It may perform poorly on handwritten Arabic names and handwritten grades. This deployment is only to test the endpoint and compare recognition on anonymized sample images; it is not yet suitable for transferring real marks. Do not treat its confidence value as proof that a name or grade is correct.
+
 ## Not implemented yet
-- OCR service deployment and frontend endpoint configuration.
+- Live OCR server deployment and frontend endpoint configuration.
 - Reliable handwriting-specific Arabic recognition validation.
 - Subject/criterion/student matching.
 - Grade extraction and safe name matching.
 - Review/edit workflow and red X insertion.
 - Writing a new copy of the original Excel workbook.
 
-## Important limitations
-PaddleOCR provides an Arabic text-recognition model, but this does not guarantee accurate recognition of handwritten school rosters or grades. Test with anonymized examples first. Never assign a grade to a student automatically when the name or mark is uncertain; require teacher confirmation.
-
-The free hosting situation is not settled. Some apparently free container hosts now require a paid subscription or a billing account. Do not deploy to a service that can charge unexpectedly. Review the host's terms, quotas, and logs before using real student records.
-
 ## Privacy
-Uploaded images are not intentionally persisted by the application code. This is not a promise that the hosting provider retains no infrastructure or security logs. Do not upload identifiable student data until the hosting arrangement and applicable consent/privacy requirements have been reviewed.
+Uploaded images are not intentionally persisted by the application code. This does not guarantee that the hosting provider retains no infrastructure or security logs. Use anonymized examples first. Do not upload identifiable student records until the hosting arrangement and applicable consent/privacy requirements have been reviewed.
+
+Never assign a grade automatically when the name or mark is uncertain; require teacher confirmation.
