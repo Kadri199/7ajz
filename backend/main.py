@@ -8,13 +8,13 @@ from collections import defaultdict, deque
 from typing import Deque
 
 import pytesseract
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.3.6"
+APP_VERSION = "0.3.7"
 logger = logging.getLogger("7ajz.ocr")
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -252,11 +252,13 @@ async def diagnose_test_images():
 
 
 @app.post("/api/ocr")
-async def recognize_images(files: list[UploadFile] = File(...)):
+async def recognize_images(files: list[UploadFile] = File(...), subjects: list[str] = Form(...)):
     if not files:
         raise HTTPException(status_code=400, detail="لم يتم إرسال أي صورة.")
     if len(files) > MAX_FILES:
         raise HTTPException(status_code=400, detail=f"الحد الأقصى هو {MAX_FILES} صور.")
+    if len(subjects) != len(files) or any(not subject.strip() for subject in subjects):
+        raise HTTPException(status_code=400, detail="يجب تحديد مادة مستقلة لكل صورة.")
 
     results = []
     total_bytes = 0
@@ -293,6 +295,7 @@ async def recognize_images(files: list[UploadFile] = File(...)):
             finally:
                 await upload.close()
 
+            result["subject"] = subjects[index - 1].strip()
             results.append(result)
             del raw
 
