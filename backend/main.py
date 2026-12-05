@@ -13,7 +13,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.3.4"
+APP_VERSION = "0.3.5"
 logger = logging.getLogger("7ajz.ocr")
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -108,7 +108,9 @@ def recognize_one_image(raw: bytes, filename: str, index: int):
             raise
         raise TimeoutError(f"استغرقت قراءة الصورة رقم {index} وقتًا طويلًا. جرّب صورة أوضح أو أصغر.") from exc
 
+    image_width, image_height = image.size
     lines_by_key = {}
+    words = []
     for i, word in enumerate(data.get("text", [])):
         value = (word or "").strip()
         try:
@@ -117,23 +119,55 @@ def recognize_one_image(raw: bytes, filename: str, index: int):
             confidence = -1
         if not value or confidence < 0:
             continue
+
+        box = {
+            "left": int(data["left"][i]),
+            "top": int(data["top"][i]),
+            "width": int(data["width"][i]),
+            "height": int(data["height"][i]),
+        }
+        word_result = {
+            "text": value,
+            "confidence": round(confidence / 100.0, 4),
+            **box,
+            "block_num": int(data["block_num"][i]),
+            "par_num": int(data["par_num"][i]),
+            "line_num": int(data["line_num"][i]),
+        }
+        words.append(word_result)
+
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-        entry = lines_by_key.setdefault(key, {"words": [], "confidences": []})
+        entry = lines_by_key.setdefault(
+            key,
+            {"words": [], "confidences": [], "left": [], "top": [], "right": [], "bottom": []},
+        )
         entry["words"].append(value)
         entry["confidences"].append(confidence / 100.0)
+        entry["left"].append(box["left"])
+        entry["top"].append(box["top"])
+        entry["right"].append(box["left"] + box["width"])
+        entry["bottom"].append(box["top"] + box["height"])
 
     lines = [
         {
             "text": " ".join(entry["words"]),
             "confidence": round(sum(entry["confidences"]) / len(entry["confidences"]), 4),
+            "left": min(entry["left"]),
+            "top": min(entry["top"]),
+            "width": max(entry["right"]) - min(entry["left"]),
+            "height": max(entry["bottom"]) - min(entry["top"]),
         }
         for entry in lines_by_key.values()
         if entry["words"]
     ]
     return {
         "image": filename or f"image-{index}",
+        "image_width": image_width,
+        "image_height": image_height,
+        "words": words,
         "lines": lines,
         "line_count": len(lines),
+        "word_count": len(words),
     }
 
 
