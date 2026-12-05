@@ -11,6 +11,7 @@ const ocrPanel=document.getElementById("ocrPanel");
 const ocrResults=document.getElementById("ocrResults");
 let latestOcrData=null;
 let workbookSheetNames=[];
+let loadedWorkbook=null;
 let imageSubjects=[];
 
 // Set this only after deploying the backend. Never put secret API keys here.
@@ -99,6 +100,7 @@ async function inspectWorkbook(file){
   try{
     const data=new Uint8Array(await file.arrayBuffer());
     const wb=XLSX.read(data,{type:"array"});
+    loadedWorkbook=wb;
     workbookSheetNames=wb.SheetNames.slice();
     renderImagePreviews();
     wb.SheetNames.forEach(n=>{
@@ -270,6 +272,148 @@ function showOcrResults(data){
   ocrPanel.classList.remove("hidden");
 }
 
+
+// ---------- Name-based Excel matching and safe export ----------
+function normArabic(value){
+  return String(value??"").normalize("NFKC")
+    .replace(/[\u064B-\u065F\u0670\u0640]/g,"")
+    .replace(/[أإآٱ]/g,"ا").replace(/ى/g,"ي").replace(/ة/g,"ه")
+    .replace(/[ؤئ]/g,"ء").replace(/[٠-٩]/g,d=>String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim().replace(/\s+/g," ");
+}
+function sheetStudentRecords(sheet){
+  const range=XLSX.utils.decode_range(sheet["!ref"]||"A1:A1");
+  const out=[];
+  for(let r=8;r<=range.e.r;r++){
+    const surname=sheet[XLSX.utils.encode_cell({r,c:1})]?.v;
+    const first=sheet[XLSX.utils.encode_cell({r,c:2})]?.v;
+    if(surname==null||first==null)continue;
+    const full=(String(surname)+" "+String(first)).trim();
+    out.push({row:r+1,surname:String(surname),first:String(first),full,norm:normArabic(full),firstNorm:normArabic(first)});
+  }
+  return out;
+}
+function subjectMarkColumns(sheet){
+  const range=XLSX.utils.decode_range(sheet["!ref"]||"A1:A1");
+  const cols=[];
+  for(let c=4;c<=range.e.c;c++){
+    const h=sheet[XLSX.utils.encode_cell({r:7,c})]?.v;
+    const code=sheet[XLSX.utils.encode_cell({r:6,c})]?.v;
+    if(h==null)continue;
+    const text=String(h);
+    if(/ملاحظ|obs/i.test(text))continue;
+    if(/\/\s*10|\/\s*20/.test(text) || (code!=null && /^\d+$/.test(String(code))))cols.push(c);
+  }
+  return cols;
+}
+function arabicDigits(value){
+  return String(value??"").replace(/[٠-٩]/g,d=>String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/[٫،]/g,".");
+}
+function extractRowValues(row){
+  const cells=[...(row.cells||[])].sort((a,b)=>a.column_index-b.column_index);
+  const names=cells.map(c=>String(c.text||"").trim()).filter(t=>t && !/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(t) && !/^[\d٠-٩.,٫]+$/.test(t));
+  const marks=cells.map(c=>arabicDigits(c.text)).filter(t=>t && /^[+-]?\d+(?:\.\d+)?$/.test(t) && Number(t)>=0 && Number(t)<=20);
+  return {nameText:names.join(" ").trim(),nameTokens:names,marks};
+}
+function buildExcelReview(data){
+  const host=document.getElementById("excelReview");
+  if(!host||!loadedWorkbook)return;
+  host.replaceChildren();
+  const heading=document.createElement("h3");heading.textContent="مطابقة الأسماء ومراجعة العلامات";
+  const intro=document.createElement("p");intro.textContent="تتم المطابقة باللقب والاسم فقط. راجع كل اختيار وكل علامة قبل إنشاء نسخة جديدة. لا يتم الاعتماد على ترتيب الصفوف.";
+  const overwriteLabel=document.createElement("label");overwriteLabel.className="overwrite-option";
+  const overwrite=document.createElement("input");overwrite.type="checkbox";overwrite.id="allowOverwrite";
+  overwriteLabel.append(overwrite,document.createTextNode(" أسمح باستبدال العلامات الموجودة مسبقاً (اتركه غير محدد للحفاظ عليها)"));
+  const tableWrap=document.createElement("div");tableWrap.className="cell-map-scroll";
+  const table=document.createElement("table");table.className="cell-map-table review-table";
+  const head=document.createElement("tr");
+  ["المادة","الاسم المستخرج","التلميذ المطابق","العلامات المقروءة","الحالة"].forEach(t=>{const th=document.createElement("th");th.textContent=t;head.append(th);});
+  table.append(head);
+  const jobs=[];
+  (data.results||[]).forEach((result,imageIndex)=>{
+    const sheet=loadedWorkbook.Sheets[result.subject];
+    if(!sheet)return;
+    const students=sheetStudentRecords(sheet), markCols=subjectMarkColumns(sheet);
+    const rows=(result.cell_map?.rows||[]).slice(1);
+    rows.forEach((row,rowOffset)=>{
+      const extracted=extractRowValues(row);
+      if(!extracted.nameText && !extracted.marks.length)return;
+      const normalized=normArabic(extracted.nameText);
+      let candidates=students.filter(s=>normalized && (normalized===s.norm || normalized.includes(s.norm) || s.norm.includes(normalized)));
+      if(!candidates.length && extracted.nameTokens.length){
+        const tokens=extracted.nameTokens.map(normArabic).filter(Boolean);
+        candidates=students.filter(s=>tokens.some(t=>t===s.firstNorm || t===normArabic(s.surname)));
+      }
+      if(candidates.length!==1 && extracted.nameTokens.length===1){
+        const token=normArabic(extracted.nameTokens[0]);
+        candidates=students.filter(s=>s.firstNorm===token);
+      }
+      const tr=document.createElement("tr");
+      const subjectTd=document.createElement("td");subjectTd.textContent=result.subject;tr.append(subjectTd);
+      const rawTd=document.createElement("td");rawTd.textContent=extracted.nameText||"—";tr.append(rawTd);
+      const selectTd=document.createElement("td");
+      const select=document.createElement("select");select.className="student-match-select";
+      const blank=document.createElement("option");blank.value="";blank.textContent="اختر التلميذ يدوياً";select.append(blank);
+      students.forEach(s=>{const op=document.createElement("option");op.value=s.full;op.textContent=s.full;select.append(op);});
+      if(candidates.length===1)select.value=candidates[0].full;
+      selectTd.append(select);tr.append(selectTd);
+      const marksTd=document.createElement("td");marksTd.className="review-marks";
+      const markInputs=[];
+      for(let i=0;i<markCols.length;i++){
+        const input=document.createElement("input");input.type="text";input.inputMode="decimal";input.placeholder="—";input.className="review-mark";
+        input.value=extracted.marks[i]??"";input.setAttribute("aria-label","العلامة "+(i+1));
+        marksTd.append(input);markInputs.push(input);
+      }
+      if(extracted.marks.length!==markCols.length){
+        const mismatch=document.createElement("small");mismatch.className="review-warning";mismatch.textContent="عدد العلامات لا يطابق أعمدة المادة؛ راجعها.";marksTd.append(mismatch);
+      }
+      tr.append(marksTd);
+      const status=document.createElement("td");status.className="review-status";
+      const chosen=students.find(s=>s.full===select.value);
+      const existing=chosen?markCols.some(c=>sheet[XLSX.utils.encode_cell({r:chosen.row-1,c})]?.v!=null && sheet[XLSX.utils.encode_cell({r:chosen.row-1,c})]?.v!==""):false;
+      status.textContent=candidates.length===1?(existing?"توجد علامات سابقة":"مطابقة تلقائية — راجعها"):(candidates.length>1?"اسم غير حاسم":"يلزم اختيار الاسم");
+      status.classList.toggle("review-warning",candidates.length!==1||existing);
+      select.addEventListener("change",()=>{
+        const s=students.find(x=>x.full===select.value);
+        const has=s?markCols.some(c=>{const v=sheet[XLSX.utils.encode_cell({r:s.row-1,c})]?.v;return v!==undefined&&v!==null&&v!=="";}):false;
+        status.textContent=!s?"يلزم اختيار الاسم":has?"توجد علامات سابقة":"تم اختيار الاسم — راجع العلامات";
+        status.classList.toggle("review-warning",!s||has);
+      });
+      table.append(tr);
+      jobs.push({subject:result.subject,select,markInputs,markCols,students,status,rawName:extracted.nameText,expectedMarks:markCols.length});
+    });
+  });
+  tableWrap.append(table);
+  const exportBtn=document.createElement("button");exportBtn.type="button";exportBtn.className="primary-btn";exportBtn.textContent="إنشاء نسخة Excel بعد المراجعة";
+  const resultMsg=document.createElement("p");resultMsg.className="status";
+  exportBtn.addEventListener("click",async()=>{
+    const updates=[];
+    for(const job of jobs){
+      const selected=job.students.find(s=>s.full===job.select.value);
+      if(!selected){resultMsg.textContent="هناك صفوف لم يتم اختيار تلميذ لها. أكمل المطابقة أولاً.";return;}
+      if(job.markInputs.length!==job.expectedMarks){resultMsg.textContent="تعذر تحديد أعمدة العلامات لهذه الصورة. لن نُدرج بيانات غير مكتملة.";return;}
+      const marks=job.markInputs.map(i=>i.value.trim());
+      if(marks.some(v=>!v || !/^\d+(?:\.\d+)?$/.test(v) || Number(v)>20)){resultMsg.textContent="راجع العلامات: أدخل أرقاماً من 0 إلى 20 في جميع الخانات.";return;}
+      updates.push({subject:job.subject,student_name:selected.full,marks:marks.map(Number)});
+    }
+    exportBtn.disabled=true;exportBtn.textContent="جارٍ إنشاء نسخة Excel…";
+    try{
+      const form=new FormData();form.append("workbook",excelFile,excelFile.name);
+      form.append("updates",JSON.stringify(updates));form.append("overwrite",String(overwrite.checked));
+      const response=await fetch(OCR_API_URL.replace(/\/$/,"")+"/api/fill-workbook",{method:"POST",body:form});
+      if(!response.ok){const err=await response.json().catch(()=>({}));throw new Error(err.detail||"تعذر إنشاء ملف Excel.");}
+      const blob=await response.blob();const url=URL.createObjectURL(blob);
+      const a=document.createElement("a");a.href=url;
+      a.download=excelFile.name.replace(/\.(xlsx|xls)$/i,"")+"_7ajz-filled.xlsx";
+      document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);
+      resultMsg.textContent="تم إنشاء نسخة جديدة. الملف الأصلي لم يتغير.";
+    }catch(e){resultMsg.textContent=e.message||"حدث خطأ أثناء إنشاء الملف.";}
+    finally{exportBtn.disabled=false;exportBtn.textContent="إنشاء نسخة Excel بعد المراجعة";}
+  });
+  host.append(heading,intro,overwriteLabel,tableWrap,exportBtn,resultMsg);
+  host.classList.remove("hidden");
+}
+
 analyzeBtn.addEventListener("click",async()=>{
   if(!excelFile||!imageFiles.length)return;
   if(!OCR_API_URL){
@@ -287,7 +431,8 @@ analyzeBtn.addEventListener("click",async()=>{
     const data=await response.json().catch(()=>({}));
     if(!response.ok)throw new Error(data.detail||"تعذر إكمال قراءة الصور.");
     showOcrResults(data);
-    statusEl.textContent="اكتملت القراءة وتحديد خطوط الجدول مبدئياً. راجع التقسيم؛ لم تُنقل أي علامة إلى ملف Excel."
+    buildExcelReview(data);
+    statusEl.textContent="اكتملت القراءة. راجع مطابقة الأسماء والعلامات ثم أنشئ نسخة Excel جديدة."
   }catch(error){
     statusEl.textContent=error.message||"تعذر الاتصال بخادم OCR. حاول لاحقاً.";
   }finally{
