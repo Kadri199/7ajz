@@ -4,6 +4,7 @@ import os
 import subprocess
 import time
 import urllib.request
+from urllib.parse import quote
 import json
 import re
 import uuid
@@ -1027,10 +1028,18 @@ async def fill_workbook(
         output.seek(0)
         from fastapi.responses import StreamingResponse
         filename = (workbook.filename or "7ajz-filled.xlsx").rsplit(".", 1)[0] + "_7ajz-filled.xlsx"
+        # HTTP headers are Latin-1 by default; use an ASCII fallback plus
+        # RFC 5987 UTF-8 encoding so Arabic workbook names download safely.
+        encoded_filename = quote(filename, safe="")
         return StreamingResponse(
             output,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="7ajz-filled.xlsx"; '
+                    f"filename*=UTF-8''{encoded_filename}"
+                )
+            }
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
