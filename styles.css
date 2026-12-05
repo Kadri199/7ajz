@@ -33,3 +33,13 @@
 .photo-subject-label{display:block;font-size:.78rem;font-weight:700;margin-top:.55rem;color:#173b67}
 .photo-subject-select{display:block;width:100%;max-width:100%;margin-top:.3rem;padding:.55rem .6rem;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#173b67;font:inherit;font-size:.82rem}
 .photo-subject-select:disabled{background:#f1f5f9;color:#64748b}
+
+
+/* Grid detection preview for each uploaded sheet */
+.grid-detection-info{display:block!important;font-size:10px!important;color:#315b8c!important;background:#eef5ff;border:1px solid #d7e6fb;border-radius:8px;padding:8px;margin:8px 0!important}
+.detected-grid-stage{position:relative;width:100%;margin:8px auto 10px;line-height:0;background:#edf1f5;overflow:hidden;border-radius:8px}
+.detected-grid-stage img{display:block;width:100%;height:auto}
+.detected-grid-stage svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.detected-grid-stage line{stroke-width:2;vector-effect:non-scaling-stroke;opacity:.85}
+.detected-grid-stage .grid-horizontal{stroke:#e33d3d}
+.detected-grid-stage .grid-vertical{stroke:#1676e8}
