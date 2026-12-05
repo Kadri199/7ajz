@@ -199,7 +199,7 @@ function showOcrResults(data){
           // OCR table cells are commonly returned left-to-right. Reverse them
           // for the Arabic sheet preview so the rightmost column appears first
           // (student names), matching the photographed table.
-          [...(row.cells||[])].reverse().forEach((cell)=>{
+          (row.cells||[]).forEach((cell)=>{
             const td=document.createElement("td");
             const value=document.createElement("span");
             value.textContent=cell.text||"—";
