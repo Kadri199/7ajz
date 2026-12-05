@@ -278,7 +278,7 @@ analyzeBtn.addEventListener("click",async()=>{
   }
   analyzeBtn.disabled=true;
   analyzeBtn.textContent="جارٍ قراءة الصور…";
-  statusEl.textContent="يتم إرسال الصور إلى خادم 7ajz لقراءتها. قد يستغرق ذلك بعض الوقت في أول تشغيل.";
+  statusEl.textContent="يتم تقسيم كل صورة إلى صفوف مستقلة، ثم قراءة كل صف مع الحفاظ على حدود الأعمدة وترتيب الخلايا. قد تستغرق العملية وقتاً أطول.";
   ocrPanel.classList.add("hidden");
   try{
     const form=new FormData();
