@@ -12,7 +12,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.3.2"
 logger = logging.getLogger("7ajz.ocr")
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -169,7 +169,7 @@ async def recognize_images(files: list[UploadFile] = File(...)):
                 logger.exception("OCR failed for image %s (%s)", index, upload.filename or "unnamed")
                 raise HTTPException(
                     status_code=500,
-                    detail=f"حدث خطأ أثناء قراءة الصورة رقم {index} ({type(exc).__name__}).",
+                    detail=f"حدث خطأ أثناء قراءة الصورة رقم {index} ({type(exc).__name__}: {str(exc)[:180]}).",
                 )
             finally:
                 await upload.close()
