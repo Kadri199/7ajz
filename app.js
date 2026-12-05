@@ -211,7 +211,8 @@ function showOcrResults(data){
           // Keep the row index at the far left, not before the names column.
           const rowHead=document.createElement("th");
           rowHead.scope="row";
-          rowHead.textContent=(row.status==="needs_review"?"⚠ ":"")+String(rowIndex+1);\n          if(row.status==="needs_review")rowHead.title="هذا الصف يحتاج إلى مراجعة يدوية";
+          rowHead.textContent=(row.status==="needs_review"?"⚠ ":"")+String(rowIndex+1);
+          if(row.status==="needs_review")rowHead.title="هذا الصف يحتاج إلى مراجعة يدوية";
           tr.append(rowHead);
           table.append(tr);
         });
