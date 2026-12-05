@@ -14,7 +14,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.3.7"
+APP_VERSION = "0.3.8"
 logger = logging.getLogger("7ajz.ocr")
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -295,6 +295,20 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
             finally:
                 await upload.close()
 
+            # Detect the table grid separately from OCR text. Normalized line
+            # positions let the browser draw the detected rows/columns over the
+            # original photo without relying on OCR word recognition.
+            try:
+                result["grid"] = await run_in_threadpool(inspect_grid, raw)
+            except Exception:
+                logger.exception("Grid detection failed for image %s", index)
+                result["grid"] = {
+                    "width": result["image_width"],
+                    "height": result["image_height"],
+                    "horizontal_lines": [],
+                    "vertical_lines": [],
+                    "error": "تعذر تحديد خطوط الجدول آلياً",
+                }
             result["subject"] = subjects[index - 1].strip()
             results.append(result)
             del raw
