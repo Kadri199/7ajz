@@ -4,6 +4,7 @@ import os
 import subprocess
 import time
 import urllib.request
+import json
 from collections import defaultdict, deque
 from typing import Deque
 
@@ -14,7 +15,9 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.5.0"
+AZURE_API_VERSION = "2024-11-30"
+AZURE_MAX_FILE_BYTES = 4 * 1024 * 1024
 logger = logging.getLogger("7ajz.ocr")
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -78,8 +81,9 @@ async def health():
         "ok": True,
         "service": "7ajz-ocr",
         "version": APP_VERSION,
-        "engine": "Tesseract Arabic + English",
-        "mode": "lightweight-baseline",
+        "engine": "Azure Document Intelligence Layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "Tesseract Arabic + English (Azure not configured)",
+        "azure_configured": bool(os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY")),
+        "mode": "azure-layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "lightweight-baseline",
     }
 
 
@@ -228,6 +232,143 @@ def recognize_sparse_text(raw: bytes, index: int):
         for item in grouped.values()
         if item["words"]
     ]
+
+
+def _azure_request(url: str, key: str, body: bytes | None = None):
+    headers = {"Ocp-Apim-Subscription-Key": key}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/octet-stream"
+        data = body
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST" if body is not None else "GET")
+    try:
+        with urllib.request.urlopen(request, timeout=35) as response:
+            payload = response.read()
+            return response.status, response.headers, json.loads(payload.decode("utf-8")) if payload else {}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:500]
+        if exc.code in (401, 403):
+            raise ValueError("رفض Azure المفتاح أو الصلاحية. تحقق من AZURE_DI_KEY والمنطقة.") from exc
+        if exc.code == 404:
+            raise ValueError("لم يتم العثور على Azure endpoint. تحقق من AZURE_DI_ENDPOINT.") from exc
+        if exc.code == 429:
+            raise ValueError("تجاوزت حد طلبات Azure المجانية مؤقتاً. حاول لاحقاً.") from exc
+        raise ValueError(f"Azure API error {exc.code}: {detail}") from exc
+
+
+def recognize_with_azure_layout(raw: bytes, filename: str, index: int):
+    """Use Azure Document Intelligence prebuilt-layout; key stays server-side."""
+    endpoint = (os.getenv("AZURE_DI_ENDPOINT") or "").strip().rstrip("/")
+    key = (os.getenv("AZURE_DI_KEY") or "").strip()
+    if not endpoint or not key:
+        raise RuntimeError("Azure غير مهيأ بعد. أضف AZURE_DI_ENDPOINT وAZURE_DI_KEY في Render Environment.")
+    if len(raw) > AZURE_MAX_FILE_BYTES:
+        raise ValueError(f"الصورة {index} أكبر من 4 MB؛ هذا حد Azure F0 المجاني.")
+    url = (
+        f"{endpoint}/documentintelligence/documentModels/prebuilt-layout:analyze"
+        f"?api-version={AZURE_API_VERSION}"
+    )
+    _, headers, _ = _azure_request(url, key, raw)
+    operation_url = headers.get("Operation-Location") or headers.get("operation-location")
+    if not operation_url:
+        raise RuntimeError("لم يُرجع Azure رابط متابعة التحليل.")
+    result_payload = None
+    for _ in range(55):
+        time.sleep(1)
+        _, _, payload = _azure_request(operation_url, key)
+        status = payload.get("status", "").lower()
+        if status == "succeeded":
+            result_payload = payload.get("analyzeResult") or {}
+            break
+        if status == "failed":
+            message = (payload.get("error") or {}).get("message", "فشل تحليل Azure.")
+            raise RuntimeError(message[:400])
+    if result_payload is None:
+        raise TimeoutError(f"تأخر Azure في تحليل الصورة رقم {index}. حاول مجدداً.")
+
+    pages = result_payload.get("pages") or []
+    page = pages[0] if pages else {}
+    page_width = float(page.get("width") or 1)
+    page_height = float(page.get("height") or 1)
+    unit = page.get("unit", "pixel")
+    scale_x = 1.0 if unit == "pixel" else 1.0
+    scale_y = 1.0 if unit == "pixel" else 1.0
+
+    def polygon_box(polygon):
+        if not polygon:
+            return {"left": 0, "top": 0, "width": 0, "height": 0}
+        points = list(zip(polygon[0::2], polygon[1::2]))
+        xs = [float(p[0]) for p in points]
+        ys = [float(p[1]) for p in points]
+        return {
+            "left": round(min(xs) * scale_x),
+            "top": round(min(ys) * scale_y),
+            "width": round((max(xs) - min(xs)) * scale_x),
+            "height": round((max(ys) - min(ys)) * scale_y),
+        }
+
+    lines = []
+    words = []
+    for p in pages:
+        for line in p.get("lines", []):
+            region = (line.get("boundingPolygon") or [])
+            lines.append({
+                "text": line.get("content", ""),
+                "confidence": None,
+                **polygon_box(region),
+            })
+        for word in p.get("words", []):
+            words.append({
+                "text": word.get("content", ""),
+                "confidence": word.get("confidence"),
+                **polygon_box(word.get("boundingPolygon") or []),
+            })
+
+    tables = []
+    for table in result_payload.get("tables", []):
+        row_count = int(table.get("rowCount", 0))
+        col_count = int(table.get("columnCount", 0))
+        cells = [[{"text": "", "confidence": 0, "parts": []} for _ in range(col_count)] for _ in range(row_count)]
+        for cell in table.get("cells", []):
+            ri, ci = int(cell.get("rowIndex", 0)), int(cell.get("columnIndex", 0))
+            if 0 <= ri < row_count and 0 <= ci < col_count:
+                region = (cell.get("boundingRegions") or [{}])[0]
+                box = polygon_box(region.get("polygon") or [])
+                cells[ri][ci] = {
+                    "text": cell.get("content", ""),
+                    "confidence": 0,
+                    "parts": [],
+                    **box,
+                }
+        tables.append({
+            "row_count": row_count,
+            "column_count": col_count,
+            "rows": [
+                {"row_index": ri, "cells": [
+                    {"column_index": ci, **cell}
+                    for ci, cell in enumerate(row)
+                ]}
+                for ri, row in enumerate(cells)
+            ],
+        })
+
+    return {
+        "image": filename or f"image-{index}",
+        "image_width": round(page_width),
+        "image_height": round(page_height),
+        "words": words,
+        "lines": lines,
+        "sparse_lines": lines,
+        "line_count": len(lines),
+        "word_count": len(words),
+        "azure_tables": tables,
+        "cell_map": tables[0] if tables else {
+            "rows": [], "row_count": 0, "column_count": 0,
+            "error": "لم يعثر Azure على جدول واضح في الصورة."
+        },
+        "engine": "Azure Document Intelligence prebuilt-layout",
+        "azure_status": "succeeded",
+    }
 
 
 # Fixed, public test fixtures in this repository. No arbitrary URL is accepted,
@@ -392,17 +533,21 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
             raw = await upload.read(MAX_FILE_BYTES + 1)
             if len(raw) > MAX_FILE_BYTES:
                 raise HTTPException(status_code=413, detail=f"الصورة {index} تتجاوز 5 ميغابايت.")
+            if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") and len(raw) > AZURE_MAX_FILE_BYTES:
+                raise HTTPException(status_code=413, detail=f"الصورة {index} تتجاوز 4 MB، وهو حد Azure F0 المجاني.")
             total_bytes += len(raw)
             if total_bytes > MAX_TOTAL_BYTES:
                 raise HTTPException(status_code=413, detail="الحجم الإجمالي للصور يتجاوز 20 ميغابايت.")
 
             try:
-                result = await run_in_threadpool(
-                    recognize_one_image,
-                    raw,
-                    upload.filename or f"image-{index}",
-                    index,
-                )
+                if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY"):
+                    result = await run_in_threadpool(
+                        recognize_with_azure_layout, raw, upload.filename or f"image-{index}", index
+                    )
+                else:
+                    result = await run_in_threadpool(
+                        recognize_one_image, raw, upload.filename or f"image-{index}", index
+                    )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
             except TimeoutError as exc:
@@ -416,8 +561,14 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
             finally:
                 await upload.close()
 
-            # Run a second, sparse-layout OCR pass. PSM 11 treats separated table
-            # entries as independent text regions instead of merging whole rows.
+            # Azure already returns layout-aware lines, tables and cells. Keep the
+            # Tesseract sparse/grid passes only for the fallback engine.
+            if result.get("engine", "").startswith("Azure"):
+                result["subject"] = subjects[index - 1].strip()
+                results.append(result)
+                del raw
+                await upload.close()
+                continue
             try:
                 result["sparse_lines"] = await run_in_threadpool(recognize_sparse_text, raw, index)
             except Exception:
@@ -455,7 +606,7 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
 
     return {
         "ok": True,
-        "engine": "Tesseract Arabic + English",
+        "engine": "Azure Document Intelligence prebuilt-layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "Tesseract Arabic + English",
         "results": results,
-        "notice": "محرك تجريبي خفيف؛ قد لا يقرأ الخط اليدوي العربي أو النقاط بدقة. لا تعتمد النتائج قبل مراجعتها.",
+        "notice": "قد يخطئ OCR في قراءة الخط اليدوي أو النقاط. راجع كل خلية يدوياً قبل اعتماد أي علامة.",
     }
