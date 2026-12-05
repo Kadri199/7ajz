@@ -297,7 +297,10 @@ def recognize_with_azure_layout(raw: bytes, filename: str, index: int):
     def polygon_box(polygon):
         if not polygon:
             return {"left": 0, "top": 0, "width": 0, "height": 0}
-        points = list(zip(polygon[0::2], polygon[1::2]))
+        if polygon and isinstance(polygon[0], dict):
+            points = [(float(p.get("x", 0)), float(p.get("y", 0))) for p in polygon]
+        else:
+            points = list(zip(polygon[0::2], polygon[1::2]))
         xs = [float(p[0]) for p in points]
         ys = [float(p[1]) for p in points]
         return {
