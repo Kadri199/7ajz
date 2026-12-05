@@ -17,7 +17,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.6.6"
+APP_VERSION = "0.7.0-rowwise-main"
 OCRSPACE_MAX_BYTES = 950 * 1024
 AZURE_API_VERSION = "2024-11-30"
 AZURE_MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -84,10 +84,10 @@ async def health():
         "ok": True,
         "service": "7ajz-ocr",
         "version": APP_VERSION,
-        "engine": "OCR.space Engine 3" if os.getenv("OCRSPACE_API_KEY") else ("Azure Document Intelligence Layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "Tesseract Arabic + English"),
+        "engine": "OCR.space Engine 3 (row-by-row)" if os.getenv("OCRSPACE_API_KEY") else ("Azure Document Intelligence Layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "Tesseract Arabic + English"),
         "ocrspace_configured": bool(os.getenv("OCRSPACE_API_KEY")),
         "azure_configured": bool(os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY")),
-        "mode": "ocrspace-engine-3" if os.getenv("OCRSPACE_API_KEY") else ("azure-layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "lightweight-baseline"),
+        "mode": "ocrspace-engine-3-rowwise" if os.getenv("OCRSPACE_API_KEY") else ("azure-layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "lightweight-baseline"),
     }
 
 
@@ -763,6 +763,196 @@ async def diagnose_test_images():
     return {"ok": True, "version": APP_VERSION, "results": reports}
 
 
+def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
+    """Crop the detected table into separate horizontal rows and OCR each row independently.
+
+    Cell assignment uses the original table's vertical geometry and OCR word boxes.
+    It never uses Markdown/text order to guess a cell location.
+    """
+    grid = inspect_grid(raw)
+    horizontal = _merge_nearby_grid_lines(
+        infer_table_rows(grid.get("horizontal_lines", [])), 0.006
+    )
+    vertical = _merge_nearby_grid_lines(grid.get("vertical_lines", []), 0.008)
+    row_count = len(horizontal) - 1
+    col_count = len(vertical) - 1
+    if row_count < 2 or row_count > 60:
+        raise ValueError(
+            f"تعذر تحديد صفوف الجدول بثقة (عدد الحدود: {len(horizontal)}). "
+            "لم نقرأ الصورة كاملة حتى لا تختلط علامات التلاميذ."
+        )
+    if col_count < 2 or col_count > 20:
+        raise ValueError(
+            f"تعذر تحديد أعمدة الجدول بثقة (عدد الأعمدة: {col_count}). "
+            "لم نوزع أي علامة."
+        )
+
+    try:
+        with Image.open(io.BytesIO(raw)) as opened:
+            image = ImageOps.exif_transpose(opened)
+            image.load()
+            image = image.convert("RGB")
+            full_width, full_height = image.size
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise ValueError("تعذر فتح الصورة لتقسيمها إلى صفوف.")
+
+    all_words = []
+    all_lines = []
+    row_reports = []
+    parsed_rows = []
+    for row_index in range(row_count):
+        top = max(0, round(horizontal[row_index] * full_height) + 2)
+        bottom = min(full_height, round(horizontal[row_index + 1] * full_height) - 2)
+        if bottom - top < 12:
+            row_reports.append({
+                "row_index": row_index, "status": "skipped",
+                "error": "ارتفاع الصف صغير أو حدوده غير واضحة."
+            })
+            continue
+        crop = image.crop((0, top, full_width, bottom))
+        output = io.BytesIO()
+        crop.save(output, format="JPEG", quality=92, optimize=True)
+        row_bytes = output.getvalue()
+        if len(row_bytes) > MAX_FILE_BYTES:
+            crop.thumbnail((1800, 500), Image.Resampling.LANCZOS)
+            output = io.BytesIO()
+            crop.save(output, format="JPEG", quality=86, optimize=True)
+            row_bytes = output.getvalue()
+
+        try:
+            row_result = recognize_with_ocrspace(
+                row_bytes, f"{filename or 'image'}-row-{row_index + 1}", index
+            )
+            row_words = row_result.get("words") or []
+            row_lines = row_result.get("lines") or []
+            heights = sorted(
+                float(word.get("height", 0)) for word in row_words
+                if float(word.get("height", 0)) > 0
+            )
+            tiny_boxes = []
+            if len(heights) >= 3:
+                median_height = heights[len(heights) // 2]
+                min_word_height = max(7.0, median_height * 0.30)
+                tiny_boxes = [
+                    word for word in row_words
+                    if 0 < float(word.get("height", 0)) < min_word_height
+                ]
+                if tiny_boxes:
+                    row_words = [word for word in row_words if word not in tiny_boxes]
+            for word in row_words:
+                adjusted = dict(word)
+                adjusted["top"] = float(adjusted.get("top", 0)) + top
+                all_words.append(adjusted)
+            for line in row_lines:
+                adjusted = dict(line)
+                adjusted["top"] = float(adjusted.get("top", 0)) + top
+                all_lines.append(adjusted)
+            parsed_rows.append(row_result.get("parsed_text", ""))
+            row_reports.append({
+                "row_index": row_index,
+                "status": "succeeded" if row_words and not tiny_boxes else "needs_review",
+                "word_count": len(row_words),
+                "error": (
+                    "اكتُشفت أجزاء OCR صغيرة جداً قرب حدود الصف؛ عُزلت وتحتاج الخلايا إلى مراجعة يدوية."
+                    if tiny_boxes else (
+                        None if row_words else
+                        "لم تُرجع خدمة OCR إحداثيات كلمات لهذا الصف؛ تُركت خلاياه فارغة للمراجعة."
+                    )
+                )
+            })
+        except Exception as exc:
+            logger.warning("Row OCR failed for image %s row %s: %s", index, row_index + 1, exc)
+            row_reports.append({
+                "row_index": row_index, "status": "needs_review",
+                "error": f"تعذرت قراءة هذا الصف: {str(exc)[:180]}"
+            })
+
+    # Build one fixed-width row for every detected row. The column index is
+    # always left-to-right geometrically; the Arabic UI reverses it for display.
+    cell_rows = []
+    for row_index in range(row_count):
+        top_ratio, bottom_ratio = horizontal[row_index], horizontal[row_index + 1]
+        row_words = [
+            word for word in all_words
+            if top_ratio * full_height <=
+               (float(word.get("top", 0)) + float(word.get("height", 0)) / 2) <=
+               bottom_ratio * full_height
+        ]
+        cells = [[] for _ in range(col_count)]
+        for word in row_words:
+            center_x = (
+                float(word.get("left", 0)) + float(word.get("width", 0)) / 2
+            ) / max(full_width, 1)
+            col_index = next(
+                (ci for ci in range(col_count)
+                 if vertical[ci] <= center_x <= vertical[ci + 1]),
+                None
+            )
+            if col_index is not None:
+                cells[col_index].append(word)
+
+        cell_items = []
+        for col_index, parts in enumerate(cells):
+            parts.sort(key=lambda item: (
+                float(item.get("top", 0)), -float(item.get("left", 0))
+            ))
+            text_value = " ".join(str(item.get("text", "")).strip()
+                                  for item in parts if str(item.get("text", "")).strip())
+            cell_items.append({
+                "column_index": col_index,
+                "left": vertical[col_index],
+                "right": vertical[col_index + 1],
+                "text": text_value,
+                "confidence": None,
+                "parts": parts,
+            })
+        cell_rows.append({
+            "row_index": row_index,
+            "top": top_ratio,
+            "bottom": bottom_ratio,
+            "cells": cell_items,
+            "status": row_reports[row_index].get("status", "needs_review"),
+        })
+
+    return {
+        "image": filename or f"image-{index}",
+        "image_width": full_width,
+        "image_height": full_height,
+        "words": all_words,
+        "lines": all_lines,
+        "sparse_lines": all_lines,
+        "line_count": len(all_lines),
+        "word_count": len(all_words),
+        "parsed_text": "\n".join(parsed_rows),
+        "grid": {
+            **grid,
+            "horizontal_lines": horizontal,
+            "vertical_lines": vertical,
+            "width": full_width,
+            "height": full_height,
+        },
+        "cell_map": {
+            "rows": cell_rows,
+            "row_count": row_count,
+            "column_count": col_count,
+            "source": "OCR.space row-by-row + original vertical cell boundaries",
+            "position_method": "independent-row-ocr-and-original-cell-geometry",
+            "reading_direction": "rtl",
+            "row_reports": row_reports,
+            "error": (
+                "تمت قراءة الصفوف بشكل مستقل. الخلايا التي لا تحتوي على نص أو التي فشلت قراءتها "
+                "تحتاج إلى مراجعة يدوية؛ لم نستخدم ترتيب النص لتخمين مواقع العلامات."
+            ),
+        },
+        "rowwise": True,
+        "row_count": row_count,
+        "row_reports": row_reports,
+        "engine": "OCR.space Engine 3 (row-by-row)",
+        "ocrspace_status": "succeeded" if all_words else "needs_review",
+    }
+
+
+
 @app.post("/api/ocr")
 async def recognize_images(files: list[UploadFile] = File(...), subjects: list[str] = Form(...)):
     if not files:
@@ -792,7 +982,7 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
             try:
                 if os.getenv("OCRSPACE_API_KEY"):
                     result = await run_in_threadpool(
-                        recognize_with_ocrspace, raw, upload.filename or f"image-{index}", index
+                        recognize_with_ocrspace_rowwise, raw, upload.filename or f"image-{index}", index
                     )
                 elif os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY"):
                     result = await run_in_threadpool(

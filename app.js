@@ -187,7 +187,7 @@ function showOcrResults(data){
       card.append(cellTitle);
       const cellInfo=document.createElement("p");
       cellInfo.className="grid-detection-info";
-      cellInfo.textContent=cellMap.error||("تم تقسيم الجدول مبدئياً إلى "+cellMap.row_count+" صفوف و"+cellMap.column_count+" أعمدة. هذا توزيع مكاني للنص فقط، وليس مطابقة نهائية للتلاميذ أو العلامات.");
+      cellInfo.textContent=result.rowwise?("وضع الاختبار: قراءة مستقلة لكل صف مع تثبيت حدود الأعمدة الأصلية. عدد الصفوف: "+cellMap.row_count+"، عدد الأعمدة: "+cellMap.column_count+". الخلايا الفارغة أو الصفوف المتعثرة تحتاج إلى مراجعة يدوية."): (cellMap.error||("تم تقسيم الجدول مبدئياً إلى "+cellMap.row_count+" صفوف و"+cellMap.column_count+" أعمدة."));
       card.append(cellInfo);
       if(cellMap.rows&&cellMap.rows.length){
         const wrap=document.createElement("div");
@@ -211,7 +211,8 @@ function showOcrResults(data){
           // Keep the row index at the far left, not before the names column.
           const rowHead=document.createElement("th");
           rowHead.scope="row";
-          rowHead.textContent=String(rowIndex+1);
+          rowHead.textContent=(row.status==="needs_review"?"⚠ ":"")+String(rowIndex+1);
+          if(row.status==="needs_review")rowHead.title="هذا الصف يحتاج إلى مراجعة يدوية";
           tr.append(rowHead);
           table.append(tr);
         });
@@ -277,7 +278,7 @@ analyzeBtn.addEventListener("click",async()=>{
   }
   analyzeBtn.disabled=true;
   analyzeBtn.textContent="جارٍ قراءة الصور…";
-  statusEl.textContent="يتم إرسال الصور إلى خادم 7ajz لقراءتها. قد يستغرق ذلك بعض الوقت في أول تشغيل.";
+  statusEl.textContent="يتم تقسيم كل صورة إلى صفوف مستقلة، ثم قراءة كل صف مع الحفاظ على حدود الأعمدة وترتيب الخلايا. قد تستغرق العملية وقتاً أطول.";
   ocrPanel.classList.add("hidden");
   try{
     const form=new FormData();
