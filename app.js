@@ -101,7 +101,7 @@ async function inspectWorkbook(file){
     const data=new Uint8Array(await file.arrayBuffer());
     const wb=XLSX.read(data,{type:"array"});
     loadedWorkbook=wb;
-    workbookSheetNames=wb.SheetNames.slice();
+    workbookSheetNames=wb.SheetNames.filter(n=>{const sh=wb.Sheets[n];return !!(sh&&sh["!ref"]&&XLSX.utils.decode_range(sh["!ref"]).e.r>=8);});
     renderImagePreviews();
     wb.SheetNames.forEach(n=>{
       const chip=document.createElement("span");
@@ -110,7 +110,7 @@ async function inspectWorkbook(file){
       sheetList.append(chip);
     });
     workbookPanel.classList.remove("hidden");
-    statusEl.textContent="تمت قراءة "+wb.SheetNames.length+" صفحات من ملف Excel بنجاح.";
+    statusEl.textContent="تمت قراءة "+workbookSheetNames.length+" صفحات مواد من ملف Excel بنجاح.";
   }catch(e){
     console.error(e);
     statusEl.textContent="لم نتمكن من قراءة هذا الملف. جرّب حفظه بصيغة XLSX ثم ارفعه مجدداً.";
