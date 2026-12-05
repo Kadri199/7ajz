@@ -438,6 +438,8 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
                     "vertical_lines": [],
                     "error": "تعذر تحديد خطوط الجدول آلياً",
                 }
+            result["grid"]["width"] = result["image_width"]
+            result["grid"]["height"] = result["image_height"]
             # Group sparse OCR detections into estimated table cells for review.
             # This is spatial grouping only; it does not certify a mark or student.
             try:
