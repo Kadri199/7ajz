@@ -280,18 +280,18 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
         chunks = []
         for name, value in fields.items():
             chunks.extend([
-                f"--{boundary}\\r\\n".encode(),
-                f'Content-Disposition: form-data; name="{name}"\\r\\n\\r\\n'.encode(),
+                f"--{boundary}\r\n".encode(),
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
                 value.encode(),
-                b"\\r\\n",
+                b"\r\n",
             ])
         chunks.extend([
-            f"--{boundary}\\r\\n".encode(),
-            f'Content-Disposition: form-data; name="file"; filename="7ajz-{index}.jpg"\\r\\n'.encode(),
-            b"Content-Type: image/jpeg\\r\\n\\r\\n",
+            f"--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="file"; filename="7ajz-{index}.jpg"\r\n'.encode(),
+            b"Content-Type: image/jpeg\r\n\r\n",
             image_bytes,
-            b"\\r\\n",
-            f"--{boundary}--\\r\\n".encode(),
+            b"\r\n",
+            f"--{boundary}--\r\n".encode(),
         ])
         return urllib.request.Request(
             "https://api.ocr.space/parse/image",
