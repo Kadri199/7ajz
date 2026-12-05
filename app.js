@@ -191,24 +191,6 @@ function showOcrResults(data){
       cellInfo.className="grid-detection-info";
       cellInfo.textContent=result.rowwise?("وضع الاختبار: قراءة مستقلة لكل صف مع تثبيت حدود الأعمدة الأصلية. عدد الصفوف: "+cellMap.row_count+"، عدد الأعمدة: "+cellMap.column_count+". الخلايا الفارغة أو الصفوف المتعثرة تحتاج إلى مراجعة يدوية."): (cellMap.error||("تم تقسيم الجدول مبدئياً إلى "+cellMap.row_count+" صفوف و"+cellMap.column_count+" أعمدة."));
       card.append(cellInfo);
-      if(result.rowwise&&Array.isArray(result.row_reports)){
-        const diag=document.createElement("details");
-        diag.className="source-image-details";
-        const diagSummary=document.createElement("summary");
-        diagSummary.textContent="تشخيص قراءة OCR لكل صف";
-        diag.append(diagSummary);
-        result.row_reports.forEach(report=>{
-          const item=document.createElement("p");
-          const preview=report.parsed_text_preview?(" — النص: "+report.parsed_text_preview):" — لم تُرجع الخدمة نصاً";
-          const error=report.error?(" — "+report.error):"";
-          item.textContent="الصف "+(Number(report.row_index)+1)+": كلمات الإحداثيات "+(report.word_count??0)+
-            "، كلمات OCR "+(report.overlay_word_count??0)+
-            "، طول النص "+(report.parsed_text_length??0)+
-            preview+error;
-          diag.append(item);
-        });
-        card.append(diag);
-      }
       if(cellMap.rows&&cellMap.rows.length){
         const wrap=document.createElement("div");
         wrap.className="cell-map-scroll";
@@ -240,6 +222,38 @@ function showOcrResults(data){
         card.append(wrap);
       }
     }
+    // Always expose the OCR response diagnostics, even when the server returns
+    // only a detected grid and omits cell_map / rowwise metadata.
+    const diag=document.createElement("details");
+    diag.className="source-image-details";
+    const diagSummary=document.createElement("summary");
+    diagSummary.textContent="تشخيص قراءة OCR لكل صف وحالة الخادم";
+    diag.append(diagSummary);
+    const diagStatus=document.createElement("p");
+    diagStatus.textContent="المحرك: "+(result.engine||"غير محدد")+
+      " — قراءة صفوف مستقلة: "+(result.rowwise===true?"نعم":result.rowwise===false?"لا":"غير موضح")+
+      " — cell_map: "+(result.cell_map?"وصل":"غير موجود")+
+      " — تقارير الصفوف: "+(Array.isArray(result.row_reports)?result.row_reports.length:"غير موجودة")+
+      " — عدد الكلمات: "+(result.word_count??"غير متاح")+
+      " — عدد الأسطر: "+(result.line_count??"غير متاح")+
+      " — حالة OCR: "+(result.ocrspace_status||result.status||"غير متاحة");
+    diag.append(diagStatus);
+    if(Array.isArray(result.row_reports)&&result.row_reports.length){
+      result.row_reports.forEach(report=>{
+        const item=document.createElement("p");
+        const preview=report.parsed_text_preview?(" — النص: "+report.parsed_text_preview):" — لم تُرجع الخدمة نصاً";
+        const error=report.error?(" — "+report.error):"";
+        item.textContent="الصف "+(Number(report.row_index)+1)+": كلمات الإحداثيات "+(report.word_count??0)+
+          "، كلمات OCR "+(report.overlay_word_count??0)+
+          "، طول النص "+(report.parsed_text_length??0)+preview+error;
+        diag.append(item);
+      });
+    }else{
+      const missing=document.createElement("p");
+      missing.textContent="لم تصل تقارير القراءة المستقلة لكل صف من الخادم. ظهور خطوط الجدول وحدها يعني أن تقسيم الجدول وصل، لكنه لا يثبت أن OCR لكل صف قد نُفّذ.";
+      diag.append(missing);
+    }
+    card.append(diag);
     if(sourceFile){
       const details=document.createElement("details");
       details.className="source-image-details";
