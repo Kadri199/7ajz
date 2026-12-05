@@ -273,14 +273,7 @@ function showOcrResults(data){
 }
 
 
-// ---------- Name-based Excel matching and safe export ----------
-function normArabic(value){
-  return String(value??"").normalize("NFKC")
-    .replace(/[\u064B-\u065F\u0670\u0640]/g,"")
-    .replace(/[أإآٱ]/g,"ا").replace(/ى/g,"ي").replace(/ة/g,"ه")
-    .replace(/[ؤئ]/g,"ء").replace(/[٠-٩]/g,d=>String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
-    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim().replace(/\s+/g," ");
-}
+// ---------- Fixed-row Excel review and safe export ----------
 function sheetStudentRecords(sheet){
   const range=XLSX.utils.decode_range(sheet["!ref"]||"A1:A1");
   const out=[];
@@ -288,8 +281,7 @@ function sheetStudentRecords(sheet){
     const surname=sheet[XLSX.utils.encode_cell({r,c:1})]?.v;
     const first=sheet[XLSX.utils.encode_cell({r,c:2})]?.v;
     if(surname==null||first==null)continue;
-    const full=(String(surname)+" "+String(first)).trim();
-    out.push({row:r+1,surname:String(surname),first:String(first),full,norm:normArabic(full),firstNorm:normArabic(first)});
+    out.push({row:r+1,full:(String(surname)+" "+String(first)).trim()});
   }
   return out;
 }
@@ -312,54 +304,46 @@ function arabicDigits(value){
 function extractRowValues(row){
   const cells=[...(row.cells||[])].sort((a,b)=>a.column_index-b.column_index);
   const names=cells.map(c=>String(c.text||"").trim()).filter(t=>t && !/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(t) && !/^[\d٠-٩.,٫]+$/.test(t));
-  const marks=cells.map(c=>arabicDigits(c.text)).filter(t=>t && /^[+-]?\d+(?:\.\d+)?$/.test(t) && Number(t)>=0 && Number(t)<=20).reverse(); // RTL workbook: first mark column is nearest the names (rightmost mark).
-  return {nameText:names.join(" ").trim(),nameTokens:names,marks};
+  const marks=cells.map(c=>arabicDigits(c.text)).filter(t=>t && /^[+-]?\d+(?:\.\d+)?$/.test(t) && Number(t)>=0 && Number(t)<=20).reverse();
+  return {nameText:names.join(" ").trim(),marks};
 }
 function buildExcelReview(data){
   const host=document.getElementById("excelReview");
   if(!host||!loadedWorkbook)return;
   host.replaceChildren();
-  const heading=document.createElement("h3");heading.textContent="مطابقة الأسماء ومراجعة العلامات";
-  const intro=document.createElement("p");intro.textContent="تتم المطابقة باللقب والاسم فقط. راجع كل اختيار وكل علامة قبل إنشاء نسخة جديدة. لا يتم الاعتماد على ترتيب الصفوف.";
+  const heading=document.createElement("h3");heading.textContent="مراجعة العلامات حسب ترتيب الصفوف";
+  const intro=document.createElement("p");
+  intro.textContent="لا نطابق أسماء التلاميذ آلياً. الصف الأول بعد عنوان الجدول يقابل أول تلميذ في Excel، والثاني يقابل الثاني، وهكذا. تأكد أن ترتيب التلاميذ في الصورة هو نفسه في ورقة المادة.";
   const overwriteLabel=document.createElement("label");overwriteLabel.className="overwrite-option";
   const overwrite=document.createElement("input");overwrite.type="checkbox";overwrite.id="allowOverwrite";
   overwriteLabel.append(overwrite,document.createTextNode(" أسمح باستبدال العلامات الموجودة مسبقاً (اتركه غير محدد للحفاظ عليها)"));
   const tableWrap=document.createElement("div");tableWrap.className="cell-map-scroll";
   const table=document.createElement("table");table.className="cell-map-table review-table";
   const head=document.createElement("tr");
-  ["المادة","الاسم المستخرج","التلميذ المطابق","العلامات المقروءة","الحالة"].forEach(t=>{const th=document.createElement("th");th.textContent=t;head.append(th);});
+  ["المادة","صف الصورة","صف Excel / التلميذ","العلامات المقروءة","الحالة"].forEach(t=>{const th=document.createElement("th");th.textContent=t;head.append(th);});
   table.append(head);
   const jobs=[];
-  (data.results||[]).forEach((result,imageIndex)=>{
+  let alignmentErrors=[];
+  (data.results||[]).forEach((result)=>{
     const sheet=loadedWorkbook.Sheets[result.subject];
     if(!sheet)return;
     const students=sheetStudentRecords(sheet), markCols=subjectMarkColumns(sheet);
-    const rows=(result.cell_map?.rows||[]).slice(1);
-    rows.forEach((row,rowOffset)=>{
+    const allRows=result.cell_map?.rows||[];
+    // Row 1 is the table header. Keep every following physical row in place:
+    // an empty/failed OCR row must never cause later marks to shift upward.
+    const pupilRows=allRows.slice(1);
+    if(pupilRows.length!==students.length){
+      alignmentErrors.push(result.subject+": الصورة فيها "+pupilRows.length+" صفوف بعد العنوان، وExcel فيه "+students.length+" تلميذاً.");
+    }
+    pupilRows.forEach((row,rowOffset)=>{
       const extracted=extractRowValues(row);
-      if(!extracted.nameText && !extracted.marks.length)return;
-      const normalized=normArabic(extracted.nameText);
-      let candidates=students.filter(s=>normalized && (normalized===s.norm || normalized.includes(s.norm) || s.norm.includes(normalized)));
-      if(!candidates.length && extracted.nameTokens.length){
-        const tokens=extracted.nameTokens.map(normArabic).filter(Boolean);
-        // OCR may place the first name before the surname, while the workbook
-        // stores surname then first name. Match both name parts irrespective of order.
-        const bothParts=students.filter(s=>tokens.includes(s.firstNorm) && tokens.includes(normArabic(s.surname)));
-        candidates=bothParts.length?bothParts:students.filter(s=>tokens.some(t=>t===s.firstNorm || t===normArabic(s.surname)));
-      }
-      if(candidates.length!==1 && extracted.nameTokens.length===1){
-        const token=normArabic(extracted.nameTokens[0]);
-        candidates=students.filter(s=>s.firstNorm===token);
-      }
+      const student=students[rowOffset]||null;
       const tr=document.createElement("tr");
       const subjectTd=document.createElement("td");subjectTd.textContent=result.subject;tr.append(subjectTd);
-      const rawTd=document.createElement("td");rawTd.textContent=extracted.nameText||"—";tr.append(rawTd);
-      const selectTd=document.createElement("td");
-      const select=document.createElement("select");select.className="student-match-select";
-      const blank=document.createElement("option");blank.value="";blank.textContent="اختر التلميذ يدوياً";select.append(blank);
-      students.forEach(s=>{const op=document.createElement("option");op.value=s.full;op.textContent=s.full;select.append(op);});
-      if(candidates.length===1)select.value=candidates[0].full;
-      selectTd.append(select);tr.append(selectTd);
+      const photoRowTd=document.createElement("td");photoRowTd.textContent=String(rowOffset+1);tr.append(photoRowTd);
+      const pupilTd=document.createElement("td");
+      pupilTd.textContent=student?("صف "+student.row+" — "+student.full):"لا يوجد صف مقابل في Excel";
+      tr.append(pupilTd);
       const marksTd=document.createElement("td");marksTd.className="review-marks";
       const markInputs=[];
       for(let i=0;i<markCols.length;i++){
@@ -368,37 +352,45 @@ function buildExcelReview(data){
         marksTd.append(input);markInputs.push(input);
       }
       if(extracted.marks.length!==markCols.length){
-        const mismatch=document.createElement("small");mismatch.className="review-warning";mismatch.textContent="عدد العلامات لا يطابق أعمدة المادة؛ راجعها.";marksTd.append(mismatch);
+        const mismatch=document.createElement("small");mismatch.className="review-warning";
+        mismatch.textContent="تم استخراج "+extracted.marks.length+" من أصل "+markCols.length+" علامات؛ راجع الخانات يدوياً.";
+        marksTd.append(mismatch);
       }
       tr.append(marksTd);
       const status=document.createElement("td");status.className="review-status";
-      const chosen=students.find(s=>s.full===select.value);
-      const existing=chosen?markCols.some(c=>sheet[XLSX.utils.encode_cell({r:chosen.row-1,c})]?.v!=null && sheet[XLSX.utils.encode_cell({r:chosen.row-1,c})]?.v!==""):false;
-      status.textContent=candidates.length===1?(existing?"توجد علامات سابقة":"مطابقة تلقائية — راجعها"):(candidates.length>1?"اسم غير حاسم":"يلزم اختيار الاسم");
-      status.classList.toggle("review-warning",candidates.length!==1||existing);
-      select.addEventListener("change",()=>{
-        const s=students.find(x=>x.full===select.value);
-        const has=s?markCols.some(c=>{const v=sheet[XLSX.utils.encode_cell({r:s.row-1,c})]?.v;return v!==undefined&&v!==null&&v!=="";}):false;
-        status.textContent=!s?"يلزم اختيار الاسم":has?"توجد علامات سابقة":"تم اختيار الاسم — راجع العلامات";
-        status.classList.toggle("review-warning",!s||has);
-      });
+      status.textContent=student?(extracted.marks.length===markCols.length?"مرتبط بموضع الصف — راجع العلامات":"صف ثابت؛ توجد خانات تحتاج إلى مراجعة"):"لا يمكن التصدير قبل تصحيح عدد الصفوف.";
+      if(!student||extracted.marks.length!==markCols.length)status.classList.add("review-warning");
       table.append(tr);
-      jobs.push({subject:result.subject,select,markInputs,markCols,students,status,rawName:extracted.nameText,expectedMarks:markCols.length});
+      jobs.push({subject:result.subject,rowNumber:student?.row||null,markInputs,expectedMarks:markCols.length});
     });
   });
   tableWrap.append(table);
+  const alignmentMsg=document.createElement("p");alignmentMsg.className="status";
+  if(alignmentErrors.length){
+    alignmentMsg.classList.add("review-warning");
+    alignmentMsg.textContent="توقف آمن: "+alignmentErrors.join(" ");
+  }else{
+    alignmentMsg.textContent="عدد الصفوف متطابق مع قائمة Excel. لن نستخدم الأسماء للتعرّف أو نقل العلامات.";
+  }
   const exportBtn=document.createElement("button");exportBtn.type="button";exportBtn.className="primary-btn";exportBtn.textContent="إنشاء نسخة Excel بعد المراجعة";
   const resultMsg=document.createElement("p");resultMsg.className="status";
+  exportBtn.disabled=alignmentErrors.length>0;
   exportBtn.addEventListener("click",async()=>{
+    if(alignmentErrors.length){resultMsg.textContent="لا يمكن التصدير: صحّح اختلاف عدد الصفوف أولاً.";return;}
     const updates=[];
     for(const job of jobs){
-      const selected=job.students.find(s=>s.full===job.select.value);
-      if(!selected){resultMsg.textContent="هناك صفوف لم يتم اختيار تلميذ لها. أكمل المطابقة أولاً.";return;}
-      if(job.markInputs.length!==job.expectedMarks){resultMsg.textContent="تعذر تحديد أعمدة العلامات لهذه الصورة. لن نُدرج بيانات غير مكتملة.";return;}
-      const marks=job.markInputs.map(i=>i.value.trim());
-      if(marks.some(v=>!v || !/^\d+(?:\.\d+)?$/.test(v) || Number(v)>20)){resultMsg.textContent="راجع العلامات: أدخل أرقاماً من 0 إلى 20 في جميع الخانات.";return;}
-      updates.push({subject:job.subject,student_name:selected.full,marks:marks.map(Number)});
+      if(!job.rowNumber){resultMsg.textContent="تعذر تحديد صف مطابق في Excel. لم يتم إدراج أي علامة.";return;}
+      if(job.markInputs.length!==job.expectedMarks){resultMsg.textContent="تعذر تحديد أعمدة العلامات. لم يتم إدراج أي علامة.";return;}
+      const marks=job.markInputs.map(i=>{
+        const value=i.value.trim();
+        if(!value)return null;
+        if(!/^\d+(?:\.\d+)?$/.test(value)||Number(value)>20)return NaN;
+        return Number(value);
+      });
+      if(marks.some(v=>Number.isNaN(v))){resultMsg.textContent="راجع العلامات: أدخل أرقاماً من 0 إلى 20 أو اترك الخانة فارغة.";return;}
+      if(marks.some(v=>v!==null))updates.push({subject:job.subject,row_number:job.rowNumber,marks});
     }
+    if(!updates.length){resultMsg.textContent="لا توجد علامات لإدراجها. أدخل العلامات أو صحّح القراءة أولاً.";return;}
     exportBtn.disabled=true;exportBtn.textContent="جارٍ إنشاء نسخة Excel…";
     try{
       const form=new FormData();form.append("workbook",excelFile,excelFile.name);
@@ -409,11 +401,11 @@ function buildExcelReview(data){
       const a=document.createElement("a");a.href=url;
       a.download=excelFile.name.replace(/\.(xlsx|xls)$/i,"")+"_7ajz-filled.xlsx";
       document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);
-      resultMsg.textContent="تم إنشاء نسخة جديدة. الملف الأصلي لم يتغير.";
+      resultMsg.textContent="تم إنشاء نسخة جديدة حسب مواضع الصفوف. الملف الأصلي لم يتغير.";
     }catch(e){resultMsg.textContent=e.message||"حدث خطأ أثناء إنشاء الملف.";}
     finally{exportBtn.disabled=false;exportBtn.textContent="إنشاء نسخة Excel بعد المراجعة";}
   });
-  host.append(heading,intro,overwriteLabel,tableWrap,exportBtn,resultMsg);
+  host.append(heading,intro,overwriteLabel,tableWrap,alignmentMsg,exportBtn,resultMsg);
   host.classList.remove("hidden");
 }
 
