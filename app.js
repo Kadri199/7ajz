@@ -71,7 +71,7 @@ excelInput.addEventListener("change",async()=>{
   const f=excelInput.files&&excelInput.files[0];
   if(!f)return;
   if(f.size>MAX_EXCEL){alert("حجم ملف Excel يتجاوز 10 MB.");excelInput.value="";return;}
-  if(!/\.(xlsx|xls)$/i.test(f.name)){alert("اختر ملف XLS أو XLSX.");return;}
+  if(!/\.xlsx$/i.test(f.name)){alert("احفظ الملف بصيغة XLSX ثم ارفعه مجدداً.");excelInput.value="";return;}
   excelFile=f;
   excelInfo.classList.remove("hidden");
   excelInfo.textContent="✓ "+f.name+" — "+fmt(f.size);
