@@ -14,7 +14,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.3.8"
+APP_VERSION = "0.3.9"
 logger = logging.getLogger("7ajz.ocr")
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -172,6 +172,64 @@ def recognize_one_image(raw: bytes, filename: str, index: int):
     }
 
 
+def recognize_sparse_text(raw: bytes, index: int):
+    """Second OCR pass: sparse-text layout separates table cells better than page mode 6."""
+    try:
+        with Image.open(io.BytesIO(raw)) as opened:
+            image = ImageOps.exif_transpose(opened)
+            image.load()
+            image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
+            image = ImageOps.autocontrast(image.convert("L"), cutoff=1)
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise ValueError(f"تعذر تجهيز الصورة رقم {index} للقراءة المحسنة.")
+
+    try:
+        data = pytesseract.image_to_data(
+            image,
+            lang="ara+eng",
+            config="--oem 1 --psm 11 -c preserve_interword_spaces=1",
+            output_type=Output.DICT,
+            timeout=OCR_TIMEOUT_SECONDS,
+        )
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, RuntimeError) and "timeout" not in str(exc).lower():
+            raise
+        raise TimeoutError(f"استغرقت القراءة المحسنة للصورة رقم {index} وقتًا طويلًا.") from exc
+
+    grouped = {}
+    for i, raw_text in enumerate(data.get("text", [])):
+        value = (raw_text or "").strip()
+        try:
+            confidence = float(data["conf"][i])
+        except (ValueError, TypeError, KeyError):
+            confidence = -1
+        if not value or confidence < 0:
+            continue
+        key = (int(data["block_num"][i]), int(data["par_num"][i]), int(data["line_num"][i]))
+        entry = grouped.setdefault(key, {"words": [], "scores": [], "left": [], "top": [], "right": [], "bottom": []})
+        left, top = int(data["left"][i]), int(data["top"][i])
+        width, height = int(data["width"][i]), int(data["height"][i])
+        entry["words"].append(value)
+        entry["scores"].append(confidence / 100.0)
+        entry["left"].append(left)
+        entry["top"].append(top)
+        entry["right"].append(left + width)
+        entry["bottom"].append(top + height)
+
+    return [
+        {
+            "text": " ".join(item["words"]),
+            "confidence": round(sum(item["scores"]) / len(item["scores"]), 4),
+            "left": min(item["left"]),
+            "top": min(item["top"]),
+            "width": max(item["right"]) - min(item["left"]),
+            "height": max(item["bottom"]) - min(item["top"]),
+        }
+        for item in grouped.values()
+        if item["words"]
+    ]
+
+
 # Fixed, public test fixtures in this repository. No arbitrary URL is accepted,
 # which avoids turning this diagnostic endpoint into an SSRF proxy.
 TEST_IMAGES = [
@@ -294,6 +352,14 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
                 )
             finally:
                 await upload.close()
+
+            # Run a second, sparse-layout OCR pass. PSM 11 treats separated table
+            # entries as independent text regions instead of merging whole rows.
+            try:
+                result["sparse_lines"] = await run_in_threadpool(recognize_sparse_text, raw, index)
+            except Exception:
+                logger.exception("Sparse OCR failed for image %s", index)
+                result["sparse_lines"] = []
 
             # Detect the table grid separately from OCR text. Normalized line
             # positions let the browser draw the detected rows/columns over the
