@@ -27,3 +27,9 @@
 .diagnostic-image-stage .detected-vertical{stroke:#1676e8}
 .diagnostic-card a{font-size:10px;color:var(--blue)}
 .diagnostic-error{font-size:10px;color:#b42318;overflow-wrap:anywhere}
+
+
+/* Per-photo worksheet assignment */
+.photo-subject-label{display:block;font-size:.78rem;font-weight:700;margin-top:.55rem;color:#173b67}
+.photo-subject-select{display:block;width:100%;max-width:100%;margin-top:.3rem;padding:.55rem .6rem;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#173b67;font:inherit;font-size:.82rem}
+.photo-subject-select:disabled{background:#f1f5f9;color:#64748b}
