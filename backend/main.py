@@ -17,7 +17,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.6.3"
+APP_VERSION = "0.6.4"
 OCRSPACE_MAX_BYTES = 950 * 1024
 AZURE_API_VERSION = "2024-11-30"
 AZURE_MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -268,40 +268,45 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
         raise RuntimeError("مفتاح OCR.space غير مضبوط. أضف OCRSPACE_API_KEY في Render Environment.")
 
     image_bytes, original_size, sent_size = _prepare_ocrspace_image(raw)
-    boundary = "----7ajz" + uuid.uuid4().hex
-    fields = {
-        "OCREngine": "3",
-        "language": "auto",
-        "isOverlayRequired": "true",
-        "isTable": "true",
-        "scale": "true",
-    }
-    chunks = []
-    for name, value in fields.items():
+    def build_request(with_overlay: bool):
+        boundary = "----7ajz" + uuid.uuid4().hex
+        fields = {
+            "OCREngine": "3",
+            "language": "auto",
+            "isOverlayRequired": "true" if with_overlay else "false",
+            "isTable": "true",
+            "scale": "true",
+        }
+        chunks = []
+        for name, value in fields.items():
+            chunks.extend([
+                f"--{boundary}\\r\\n".encode(),
+                f'Content-Disposition: form-data; name="{name}"\\r\\n\\r\\n'.encode(),
+                value.encode(),
+                b"\\r\\n",
+            ])
         chunks.extend([
-            f"--{boundary}\r\n".encode(),
-            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
-            value.encode(),
-            b"\r\n",
+            f"--{boundary}\\r\\n".encode(),
+            f'Content-Disposition: form-data; name="file"; filename="7ajz-{index}.jpg"\\r\\n'.encode(),
+            b"Content-Type: image/jpeg\\r\\n\\r\\n",
+            image_bytes,
+            b"\\r\\n",
+            f"--{boundary}--\\r\\n".encode(),
         ])
-    chunks.extend([
-        f"--{boundary}\r\n".encode(),
-        f'Content-Disposition: form-data; name="file"; filename="7ajz-{index}.jpg"\r\n'.encode(),
-        b"Content-Type: image/jpeg\r\n\r\n",
-        image_bytes,
-        b"\r\n",
-        f"--{boundary}--\r\n".encode(),
-    ])
-    request = urllib.request.Request(
-        "https://api.ocr.space/parse/image",
-        data=b"".join(chunks),
-        headers={
-            "apikey": key,
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "User-Agent": "7ajz/0.6.0",
-        },
-        method="POST",
-    )
+        return urllib.request.Request(
+            "https://api.ocr.space/parse/image",
+            data=b"".join(chunks),
+            headers={
+                "apikey": key,
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "User-Agent": "7ajz/0.6.4",
+            },
+            method="POST",
+        )
+
+    # Try positional overlay once. If Engine 3 times out, fall back to the
+    # faster text/table response instead of repeating the same expensive call.
+    request = build_request(with_overlay=True)
     payload = None
     # OCR.space Engine 3 sometimes returns E563/504 after its one-minute
     # processing limit. Retry once with the same compressed image; do not
@@ -317,7 +322,7 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
                 "E563" in detail or "timed out" in detail.lower()
             )
             if is_engine_timeout and attempt == 0:
-                time.sleep(2)
+                request = build_request(with_overlay=False)
                 continue
             if exc.code in (401, 403):
                 raise ValueError("رفض OCR.space مفتاح API. تحقق من OCRSPACE_API_KEY في Render.") from exc
@@ -328,9 +333,9 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
             raise RuntimeError(f"OCR.space API error {exc.code}: {detail}") from exc
         except TimeoutError as exc:
             if attempt == 0:
-                time.sleep(2)
+                request = build_request(with_overlay=False)
                 continue
-            raise TimeoutError("تأخرت خدمة OCR.space مرتين في قراءة الصورة. حاول مجدداً.") from exc
+            raise TimeoutError("تأخرت خدمة OCR.space حتى بعد التحويل إلى وضع القراءة الأسرع. حاول مجدداً.") from exc
 
     if payload is None:
         raise TimeoutError("لم تُكمل خدمة OCR.space قراءة الصورة بعد إعادة المحاولة.")
