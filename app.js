@@ -144,6 +144,42 @@ function showOcrResults(data){
     heading.textContent=result.image||("الصورة "+(index+1));
     card.append(heading);
     const sourceFile=imageFiles[index];
+    if(sourceFile && result.grid){
+      const grid=result.grid;
+      const gridInfo=document.createElement("p");
+      gridInfo.className="grid-detection-info";
+      const rowCount=Math.max(0,(grid.horizontal_lines||[]).length-1);
+      const colCount=Math.max(0,(grid.vertical_lines||[]).length-1);
+      gridInfo.textContent=grid.error||("تقسيم مبدئي: "+rowCount+" صفوف × "+colCount+" أعمدة — راجع الخطوط فوق الصورة");
+      card.append(gridInfo);
+      if((grid.horizontal_lines||[]).length || (grid.vertical_lines||[]).length){
+        const stage=document.createElement("div");
+        stage.className="detected-grid-stage";
+        const image=document.createElement("img");
+        image.src=URL.createObjectURL(sourceFile);
+        image.alt="الصورة مع خطوط تقسيم الجدول";
+        const overlay=document.createElementNS("http://www.w3.org/2000/svg","svg");
+        overlay.setAttribute("viewBox","0 0 1000 1000");
+        overlay.setAttribute("preserveAspectRatio","none");
+        overlay.setAttribute("aria-hidden","true");
+        (grid.horizontal_lines||[]).forEach(ratio=>{
+          const line=document.createElementNS("http://www.w3.org/2000/svg","line");
+          line.setAttribute("x1","0");line.setAttribute("x2","1000");
+          line.setAttribute("y1",String(ratio*1000));line.setAttribute("y2",String(ratio*1000));
+          line.setAttribute("class","grid-horizontal");
+          overlay.append(line);
+        });
+        (grid.vertical_lines||[]).forEach(ratio=>{
+          const line=document.createElementNS("http://www.w3.org/2000/svg","line");
+          line.setAttribute("x1",String(ratio*1000));line.setAttribute("x2",String(ratio*1000));
+          line.setAttribute("y1","0");line.setAttribute("y2","1000");
+          line.setAttribute("class","grid-vertical");
+          overlay.append(line);
+        });
+        stage.append(image,overlay);
+        card.append(stage);
+      }
+    }
     if(sourceFile){
       const details=document.createElement("details");
       details.className="source-image-details";
@@ -193,7 +229,7 @@ analyzeBtn.addEventListener("click",async()=>{
     const data=await response.json().catch(()=>({}));
     if(!response.ok)throw new Error(data.detail||"تعذر إكمال قراءة الصور.");
     showOcrResults(data);
-    statusEl.textContent="انتهت القراءة الأولية. راجع النص بعناية؛ لم تُنقل أي علامة إلى ملف Excel.";
+    statusEl.textContent="اكتملت القراءة وتحديد خطوط الجدول مبدئياً. راجع التقسيم؛ لم تُنقل أي علامة إلى ملف Excel."
   }catch(error){
     statusEl.textContent=error.message||"تعذر الاتصال بخادم OCR. حاول لاحقاً.";
   }finally{
