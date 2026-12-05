@@ -843,6 +843,10 @@ def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
             for word in row_words:
                 adjusted = dict(word)
                 adjusted["top"] = float(adjusted.get("top", 0)) + top
+                # Preserve the source crop row explicitly. These words were OCR'd
+                # from this exact horizontal strip, so do not re-guess their row
+                # later from global y-coordinates and detected grid boundaries.
+                adjusted["_row_index"] = row_index
                 all_words.append(adjusted)
             for line in row_lines:
                 adjusted = dict(line)
@@ -873,11 +877,12 @@ def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
     cell_rows = []
     for row_index in range(row_count):
         top_ratio, bottom_ratio = horizontal[row_index], horizontal[row_index + 1]
+        # Each OCR word carries the exact row crop it came from. Using this
+        # stable row identity avoids dropping later pupils when detected
+        # horizontal rules are slightly offset from the OCR crop boundaries.
         row_words = [
             word for word in all_words
-            if top_ratio * full_height <=
-               (float(word.get("top", 0)) + float(word.get("height", 0)) / 2) <=
-               bottom_ratio * full_height
+            if word.get("_row_index") == row_index
         ]
         cells = [[] for _ in range(col_count)]
         for word in row_words:
