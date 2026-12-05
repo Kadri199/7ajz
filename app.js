@@ -10,6 +10,8 @@ const sheetList=document.getElementById("sheetList");
 const ocrPanel=document.getElementById("ocrPanel");
 const ocrResults=document.getElementById("ocrResults");
 let latestOcrData=null;
+let workbookSheetNames=[];
+let imageSubjects=[];
 
 // Set this only after deploying the backend. Never put secret API keys here.
 const OCR_API_URL="https://sevenajz-ocr.onrender.com";
@@ -21,8 +23,47 @@ const MAX_IMAGES=10;
 const fmt=n=>n<1048576?(n/1024).toFixed(0)+" KB":(n/1048576).toFixed(1)+" MB";
 
 function updateButton(){
-  analyzeBtn.disabled=!(excelFile&&imageFiles.length);
-  if(excelFile&&imageFiles.length)statusEl.textContent="الملفات جاهزة. تم التحقق من الاختيارات.";
+  const assigned=imageFiles.length>0 && imageSubjects.length===imageFiles.length && imageSubjects.every(Boolean);
+  analyzeBtn.disabled=!(excelFile&&imageFiles.length&&assigned);
+  if(excelFile&&imageFiles.length&&!assigned)statusEl.textContent="اختر مادة لكل صورة قبل بدء القراءة.";
+  else if(excelFile&&imageFiles.length)statusEl.textContent="الملفات جاهزة. تم تحديد مادة لكل صورة.";
+}
+
+function renderImagePreviews(){
+  preview.replaceChildren();
+  imageFiles.forEach((f,i)=>{
+    const item=document.createElement("div");
+    const img=document.createElement("img");
+    const tag=document.createElement("span");
+    const subjectLabel=document.createElement("label");
+    const subjectSelect=document.createElement("select");
+    item.className="preview-item";
+    img.src=URL.createObjectURL(f);
+    img.alt="صورة كشف "+(i+1);
+    tag.textContent=i+1;
+    subjectLabel.className="photo-subject-label";
+    subjectLabel.textContent="مادة هذه الصورة";
+    subjectSelect.className="photo-subject-select";
+    subjectSelect.setAttribute("aria-label","مادة الصورة "+(i+1));
+    const placeholder=document.createElement("option");
+    placeholder.value="";
+    placeholder.textContent=workbookSheetNames.length?"اختر المادة":"ارفع Excel أولاً";
+    subjectSelect.append(placeholder);
+    workbookSheetNames.forEach(name=>{
+      const option=document.createElement("option");
+      option.value=name;
+      option.textContent=name;
+      subjectSelect.append(option);
+    });
+    subjectSelect.value=imageSubjects[i]||"";
+    subjectSelect.disabled=!workbookSheetNames.length;
+    subjectSelect.addEventListener("change",()=>{
+      imageSubjects[i]=subjectSelect.value;
+      updateButton();
+    });
+    item.append(img,tag,subjectLabel,subjectSelect);
+    preview.append(item);
+  });
 }
 
 excelInput.addEventListener("change",async()=>{
@@ -44,20 +85,10 @@ imagesInput.addEventListener("change",()=>{
   if(invalid){alert("الصورة "+invalid.name+" أكبر من 5 MB.");imagesInput.value="";return;}
   if(chosen.some(f=>!f.type.startsWith("image/"))){alert("توجد ملفات ليست صوراً.");return;}
   imageFiles=chosen;
+  imageSubjects=chosen.map(()=> "");
   imagesInfo.classList.toggle("hidden",!chosen.length);
   imagesInfo.textContent=chosen.length+" صور محددة — "+fmt(chosen.reduce((s,f)=>s+f.size,0));
-  preview.replaceChildren();
-  chosen.forEach((f,i)=>{
-    const item=document.createElement("div");
-    const img=document.createElement("img");
-    const tag=document.createElement("span");
-    item.className="preview-item";
-    img.src=URL.createObjectURL(f);
-    img.alt="صورة كشف "+(i+1);
-    tag.textContent=i+1;
-    item.append(img,tag);
-    preview.append(item);
-  });
+  renderImagePreviews();
   updateButton();
 });
 
@@ -68,7 +99,7 @@ async function inspectWorkbook(file){
   try{
     const data=new Uint8Array(await file.arrayBuffer());
     const wb=XLSX.read(data,{type:"array"});
-    wb.SheetNames.forEach(n=>{
+    workbookSheetNames=wb.SheetNames.slice();\n    renderImagePreviews();\n    wb.SheetNames.forEach(n=>{
       const chip=document.createElement("span");
       chip.className="sheet-chip";
       chip.textContent="▦ "+n;
@@ -155,7 +186,7 @@ analyzeBtn.addEventListener("click",async()=>{
   ocrPanel.classList.add("hidden");
   try{
     const form=new FormData();
-    imageFiles.forEach(file=>form.append("files",file,file.name));
+    imageFiles.forEach((file,index)=>{form.append("files",file,file.name);form.append("subjects",imageSubjects[index]);});
     const response=await fetch(OCR_API_URL.replace(/\/$/,"")+"/api/ocr",{method:"POST",body:form});
     const data=await response.json().catch(()=>({}));
     if(!response.ok)throw new Error(data.detail||"تعذر إكمال قراءة الصور.");
