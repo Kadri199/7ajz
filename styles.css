@@ -6,3 +6,9 @@
 .ocr-image-result>strong{display:block;color:var(--navy);font-size:11px;margin-bottom:7px;overflow-wrap:anywhere}
 .ocr-image-result p{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid #edf0f4;margin:0;padding:7px 0;font-size:12px;overflow-wrap:anywhere}
 .ocr-image-result p small{flex:none;color:var(--muted);font-size:9px}
+
+
+.download-ocr-btn{width:100%;border:1px solid #c9d8ef;background:#f3f7ff;color:var(--navy);border-radius:10px;padding:10px;font:700 11px "Cairo",sans-serif;cursor:pointer;margin:0 0 2px}
+.source-image-details{margin:7px 0 10px;border:1px solid var(--line);border-radius:9px;padding:8px;background:#fff}
+.source-image-details summary{font-size:10px;color:var(--blue);font-weight:700;cursor:pointer}
+.source-image-full{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;margin-top:9px;border-radius:7px;background:#eef1f5}
