@@ -1,6 +1,7 @@
 import io
 import logging
 import os
+import subprocess
 import time
 from collections import defaultdict, deque
 from typing import Deque
@@ -12,7 +13,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.3.3"
 logger = logging.getLogger("7ajz.ocr")
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -100,8 +101,12 @@ def recognize_one_image(raw: bytes, filename: str, index: int):
             output_type=Output.DICT,
             timeout=OCR_TIMEOUT_SECONDS,
         )
-    except pytesseract.TesseractTimeoutError:
-        raise TimeoutError(f"استغرقت قراءة الصورة رقم {index} وقتًا طويلًا. جرّب صورة أوضح أو أصغر.")
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        # pytesseract reports its configured timeout as RuntimeError;
+        # it does not expose a TesseractTimeoutError exception class.
+        if isinstance(exc, RuntimeError) and "timeout" not in str(exc).lower():
+            raise
+        raise TimeoutError(f"استغرقت قراءة الصورة رقم {index} وقتًا طويلًا. جرّب صورة أوضح أو أصغر.") from exc
 
     lines_by_key = {}
     for i, word in enumerate(data.get("text", [])):
