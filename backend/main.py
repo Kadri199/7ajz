@@ -3,6 +3,7 @@ import logging
 import os
 import subprocess
 import time
+import urllib.request
 from collections import defaultdict, deque
 from typing import Deque
 
@@ -13,7 +14,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.3.5"
+APP_VERSION = "0.3.6"
 logger = logging.getLogger("7ajz.ocr")
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -169,6 +170,85 @@ def recognize_one_image(raw: bytes, filename: str, index: int):
         "line_count": len(lines),
         "word_count": len(words),
     }
+
+
+# Fixed, public test fixtures in this repository. No arbitrary URL is accepted,
+# which avoids turning this diagnostic endpoint into an SSRF proxy.
+TEST_IMAGES = [
+    {
+        "name": "test image 1.jpg",
+        "url": "https://raw.githubusercontent.com/Kadri199/7ajz/main/test%20image%201.jpg",
+    },
+    {
+        "name": "test image 2.jpg",
+        "url": "https://raw.githubusercontent.com/Kadri199/7ajz/main/test%20image%202.jpg",
+    },
+]
+
+
+def inspect_grid(raw: bytes):
+    """Estimate table rules from dark-pixel projections; this is diagnostic only."""
+    with Image.open(io.BytesIO(raw)) as opened:
+        image = ImageOps.exif_transpose(opened).convert("L")
+        image.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
+        width, height = image.size
+        pixels = image.load()
+
+        row_scores = []
+        for y in range(height):
+            dark = sum(1 for x in range(width) if pixels[x, y] < 105)
+            row_scores.append(dark / max(width, 1))
+        col_scores = []
+        for x in range(width):
+            dark = sum(1 for y in range(height) if pixels[x, y] < 105)
+            col_scores.append(dark / max(height, 1))
+
+        def group_lines(scores, threshold, min_gap=2):
+            selected = [i for i, score in enumerate(scores) if score >= threshold]
+            groups = []
+            for pos in selected:
+                if not groups or pos - groups[-1][-1] > min_gap:
+                    groups.append([pos])
+                else:
+                    groups[-1].append(pos)
+            return [
+                round((sum(group) / len(group)) / max(len(scores) - 1, 1), 5)
+                for group in groups
+                if len(group) >= 1
+            ]
+
+        # Full-width/full-height rules score strongly; text fragments are
+        # usually below these thresholds. The overlay helps us tune thresholds.
+        return {
+            "width": width,
+            "height": height,
+            "horizontal_lines": group_lines(row_scores, 0.34, 2),
+            "vertical_lines": group_lines(col_scores, 0.30, 2),
+        }
+
+
+@app.get("/api/diagnose-tests")
+async def diagnose_test_images():
+    reports = []
+    for item in TEST_IMAGES:
+        try:
+            request = urllib.request.Request(
+                item["url"],
+                headers={"User-Agent": "7ajz-diagnostic/1.0"},
+            )
+            with urllib.request.urlopen(request, timeout=20) as response:
+                raw = response.read(6 * 1024 * 1024 + 1)
+            if len(raw) > 6 * 1024 * 1024:
+                raise ValueError("الصورة أكبر من الحد المسموح.")
+            grid = await run_in_threadpool(inspect_grid, raw)
+            reports.append({"name": item["name"], "image_url": item["url"], **grid})
+        except Exception as exc:
+            logger.exception("Could not diagnose fixture %s", item["name"])
+            reports.append({
+                "name": item["name"],
+                "error": f"{type(exc).__name__}: {str(exc)[:160]}",
+            })
+    return {"ok": True, "version": APP_VERSION, "results": reports}
 
 
 @app.post("/api/ocr")
