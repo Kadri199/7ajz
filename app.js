@@ -427,7 +427,7 @@ analyzeBtn.addEventListener("click",async()=>{
     if(!response.ok)throw new Error(data.detail||"تعذر إكمال قراءة الصور.");
     showOcrResults(data);
     buildExcelReview(data);
-    statusEl.textContent="اكتملت القراءة. راجع مطابقة الأسماء والعلامات ثم أنشئ نسخة Excel جديدة."
+    statusEl.textContent="اكتملت القراءة. راجع مواضع الصفوف والعلامات ثم أنشئ نسخة Excel جديدة."
   }catch(error){
     statusEl.textContent=error.message||"تعذر الاتصال بخادم OCR. حاول لاحقاً.";
   }finally{
