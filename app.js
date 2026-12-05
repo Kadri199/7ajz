@@ -342,7 +342,10 @@ function buildExcelReview(data){
       let candidates=students.filter(s=>normalized && (normalized===s.norm || normalized.includes(s.norm) || s.norm.includes(normalized)));
       if(!candidates.length && extracted.nameTokens.length){
         const tokens=extracted.nameTokens.map(normArabic).filter(Boolean);
-        candidates=students.filter(s=>tokens.some(t=>t===s.firstNorm || t===normArabic(s.surname)));
+        // OCR may place the first name before the surname, while the workbook
+        // stores surname then first name. Match both name parts irrespective of order.
+        const bothParts=students.filter(s=>tokens.includes(s.firstNorm) && tokens.includes(normArabic(s.surname)));
+        candidates=bothParts.length?bothParts:students.filter(s=>tokens.some(t=>t===s.firstNorm || t===normArabic(s.surname)));
       }
       if(candidates.length!==1 && extracted.nameTokens.length===1){
         const token=normArabic(extracted.nameTokens[0]);
