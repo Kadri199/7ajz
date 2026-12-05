@@ -99,7 +99,9 @@ async function inspectWorkbook(file){
   try{
     const data=new Uint8Array(await file.arrayBuffer());
     const wb=XLSX.read(data,{type:"array"});
-    workbookSheetNames=wb.SheetNames.slice();\n    renderImagePreviews();\n    wb.SheetNames.forEach(n=>{
+    workbookSheetNames=wb.SheetNames.slice();
+    renderImagePreviews();
+    wb.SheetNames.forEach(n=>{
       const chip=document.createElement("span");
       chip.className="sheet-chip";
       chip.textContent="▦ "+n;
@@ -195,7 +197,7 @@ analyzeBtn.addEventListener("click",async()=>{
   }catch(error){
     statusEl.textContent=error.message||"تعذر الاتصال بخادم OCR. حاول لاحقاً.";
   }finally{
-    analyzeBtn.disabled=!(excelFile&&imageFiles.length);
+    analyzeBtn.disabled=!(excelFile&&imageFiles.length&&imageSubjects.length===imageFiles.length&&imageSubjects.every(Boolean));
     analyzeBtn.textContent="✦ بدء قراءة الصور ←";
   }
 });
