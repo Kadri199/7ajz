@@ -272,7 +272,7 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
     fields = {
         "OCREngine": "3",
         "language": "auto",
-        "isOverlayRequired": "false",
+        "isOverlayRequired": "true",
         "isTable": "true",
         "scale": "true",
     }
@@ -364,8 +364,11 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
                 continue
             box = scaled_box(word.get("Left"), word.get("Top"), word.get("Width"), word.get("Height"))
             words.append({"text": value, "confidence": None, **box})
-            line_words.append(value)
+            line_words.append({"text": value, **box})
         if line_words:
+            # OCR.space may return Arabic words in visual left-to-right order.
+            # Rebuild the line in Arabic reading order using their x positions.
+            line_words.sort(key=lambda item: item["left"], reverse=True)
             box = scaled_box(
                 min((w.get("Left", 0) for w in line.get("Words", [])), default=0),
                 line.get("MinTop", 0),
@@ -373,7 +376,7 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
                   - min((w.get("Left", 0) for w in line.get("Words", [])), default=0),
                 line.get("MaxHeight", 0),
             )
-            lines.append({"text": " ".join(line_words), "confidence": None, **box})
+            lines.append({"text": " ".join(item["text"] for item in line_words), "confidence": None, **box})
 
     if not lines:
         lines = [
@@ -405,12 +408,27 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
                 for ci in range(col_count)
             ],
         })
-    cell_map = {
-        "rows": cell_rows,
-        "row_count": len(cell_rows),
-        "column_count": col_count,
-        "source": "OCR.space Engine 3 Markdown table" if cell_rows else "OCR.space text only",
-    }
+    # Use the actual OCR word coordinates plus the detected table rules to
+    # place content into cells. Markdown table order alone is not spatially safe.
+    try:
+        grid = inspect_grid(raw)
+        grid["width"] = original_size[0]
+        grid["height"] = original_size[1]
+        cell_map = map_sparse_text_to_cells(words, grid)
+        cell_map["source"] = "OCR word coordinates + detected table grid"
+        cell_map["reading_direction"] = "rtl"
+    except Exception:
+        logger.exception("Coordinate-based cell mapping failed for image %s", index)
+        grid = {
+            "width": original_size[0], "height": original_size[1],
+            "horizontal_lines": [], "vertical_lines": [],
+            "error": "تعذر تحديد حدود الجدول آلياً",
+        }
+        cell_map = {
+            "rows": [], "row_count": 0, "column_count": 0,
+            "error": "تعذر تحديد حدود الخلايا؛ لم يتم توزيع النص تلقائياً.",
+            "source": "OCR word coordinates; grid detection failed",
+        }
     return {
         "image": filename or f"image-{index}",
         "image_width": original_size[0],
@@ -421,6 +439,7 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
         "line_count": len(lines),
         "word_count": len(words),
         "parsed_text": parsed_text,
+        "grid": grid,
         "cell_map": cell_map,
         "engine": "OCR.space Engine 3",
         "ocrspace_status": "succeeded",
@@ -635,9 +654,19 @@ def map_sparse_text_to_cells(sparse_lines, grid):
                     "column_index": ci,
                     "left": xs[ci],
                     "right": xs[ci + 1],
-                    "text": " ".join(part["text"] for part in parts),
+                    # Sort text fragments by vertical position, then from right
+                    # to left within each line for Arabic names and labels.
+                    "text": " ".join(
+                        part["text"] for part in sorted(
+                            parts,
+                            key=lambda part: (
+                                round((part["box"]["top"] + part["box"]["height"] / 2) / 12) * 12,
+                                -part["box"]["left"],
+                            ),
+                        )
+                    ),
                     "confidence": round(sum(part["confidence"] for part in parts) / len(parts), 3) if parts else 0,
-                    "parts": parts,
+                    "parts": sorted(parts, key=lambda part: (part["box"]["top"], -part["box"]["left"])),
                 }
                 for ci, parts in enumerate(row_cells)
             ],
