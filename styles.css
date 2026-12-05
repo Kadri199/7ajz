@@ -35,6 +35,14 @@
 .photo-subject-select:disabled{background:#f1f5f9;color:#64748b}
 
 
+/* OCR text grouped into estimated table cells */
+.cell-map-scroll{width:100%;overflow-x:auto;margin:10px 0;border:1px solid #dbe4ef;border-radius:9px;background:#fff;direction:rtl}
+.cell-map-table{border-collapse:collapse;min-width:100%;width:max-content;font-size:11px;direction:rtl}
+.cell-map-table th,.cell-map-table td{border:1px solid #dbe4ef;padding:7px 9px;min-width:66px;max-width:150px;text-align:center;vertical-align:middle;overflow-wrap:anywhere}
+.cell-map-table th{background:#edf3fa;color:#173b67;min-width:28px}
+.cell-map-table td span{display:block;color:#172b45;min-height:16px}
+.cell-map-table td small{display:block;color:#64748b;font-size:9px;margin-top:3px}
+
 /* Grid detection preview for each uploaded sheet */
 .grid-detection-info{display:block!important;font-size:10px!important;color:#315b8c!important;background:#eef5ff;border:1px solid #d7e6fb;border-radius:8px;padding:8px;margin:8px 0!important}
 .detected-grid-stage{position:relative;width:100%;margin:8px auto 10px;line-height:0;background:#edf1f5;overflow:hidden;border-radius:8px}
