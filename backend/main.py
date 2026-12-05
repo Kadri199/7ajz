@@ -640,7 +640,7 @@ def map_sparse_text_to_cells(sparse_lines, grid):
         if row is not None and col is not None:
             cells[row][col].append({
                 "text": item.get("text", ""),
-                "confidence": item.get("confidence", 0),
+                "confidence": item.get("confidence") or 0,
                 "box": {k: item.get(k, 0) for k in ("left", "top", "width", "height")},
             })
     rows = []
