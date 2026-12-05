@@ -5,6 +5,8 @@ import subprocess
 import time
 import urllib.request
 import json
+import re
+import uuid
 from collections import defaultdict, deque
 from typing import Deque
 
@@ -15,7 +17,8 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
+OCRSPACE_MAX_BYTES = 950 * 1024
 AZURE_API_VERSION = "2024-11-30"
 AZURE_MAX_FILE_BYTES = 4 * 1024 * 1024
 logger = logging.getLogger("7ajz.ocr")
@@ -81,9 +84,10 @@ async def health():
         "ok": True,
         "service": "7ajz-ocr",
         "version": APP_VERSION,
-        "engine": "Azure Document Intelligence Layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "Tesseract Arabic + English (Azure not configured)",
+        "engine": "OCR.space Engine 3" if os.getenv("OCRSPACE_API_KEY") else ("Azure Document Intelligence Layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "Tesseract Arabic + English"),
+        "ocrspace_configured": bool(os.getenv("OCRSPACE_API_KEY")),
         "azure_configured": bool(os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY")),
-        "mode": "azure-layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "lightweight-baseline",
+        "mode": "ocrspace-engine-3" if os.getenv("OCRSPACE_API_KEY") else ("azure-layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "lightweight-baseline"),
     }
 
 
@@ -232,6 +236,170 @@ def recognize_sparse_text(raw: bytes, index: int):
         for item in grouped.values()
         if item["words"]
     ]
+
+
+
+def _prepare_ocrspace_image(raw: bytes):
+    """Compress an uploaded photo below OCR.space Free's 1 MB per-file limit."""
+    try:
+        with Image.open(io.BytesIO(raw)) as opened:
+            image = ImageOps.exif_transpose(opened).convert("RGB")
+            original_size = image.size
+            image.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
+            while True:
+                for quality in (90, 86, 82, 78, 74, 70, 66):
+                    output = io.BytesIO()
+                    image.save(output, format="JPEG", quality=quality, optimize=True, progressive=True)
+                    data = output.getvalue()
+                    if len(data) <= OCRSPACE_MAX_BYTES:
+                        return data, original_size, image.size
+                new_size = (max(900, int(image.width * 0.88)), max(900, int(image.height * 0.88)))
+                if new_size == image.size or min(image.size) <= 900:
+                    raise ValueError("تعذر ضغط الصورة إلى أقل من 1 ميغابايت مع الحفاظ على وضوحها. قصّ الجدول أو التقط صورة أوضح.")
+                image = image.resize(new_size, Image.Resampling.LANCZOS)
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise ValueError("تعذر تجهيز الصورة لخدمة OCR.space.")
+
+
+def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
+    """OCR.space Engine 3: handwriting and table-oriented OCR; API key stays server-side."""
+    key = (os.getenv("OCRSPACE_API_KEY") or "").strip()
+    if not key:
+        raise RuntimeError("مفتاح OCR.space غير مضبوط. أضف OCRSPACE_API_KEY في Render Environment.")
+
+    image_bytes, original_size, sent_size = _prepare_ocrspace_image(raw)
+    boundary = "----7ajz" + uuid.uuid4().hex
+    fields = {
+        "OCREngine": "3",
+        "language": "auto",
+        "isOverlayRequired": "true",
+        "isTable": "true",
+        "scale": "true",
+    }
+    chunks = []
+    for name, value in fields.items():
+        chunks.extend([
+            f"--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
+            value.encode(),
+            b"\r\n",
+        ])
+    chunks.extend([
+        f"--{boundary}\r\n".encode(),
+        f'Content-Disposition: form-data; name="file"; filename="7ajz-{index}.jpg"\r\n'.encode(),
+        b"Content-Type: image/jpeg\r\n\r\n",
+        image_bytes,
+        b"\r\n",
+        f"--{boundary}--\r\n".encode(),
+    ])
+    request = urllib.request.Request(
+        "https://api.ocr.space/parse/image",
+        data=b"".join(chunks),
+        headers={
+            "apikey": key,
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "User-Agent": "7ajz/0.6.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:350]
+        if exc.code in (401, 403):
+            raise ValueError("رفض OCR.space مفتاح API. تحقق من OCRSPACE_API_KEY في Render.") from exc
+        if exc.code == 429:
+            raise ValueError("تم بلوغ حد OCR.space المجاني مؤقتاً. حاول لاحقاً.") from exc
+        raise RuntimeError(f"OCR.space API error {exc.code}: {detail}") from exc
+    except TimeoutError as exc:
+        raise TimeoutError("تأخرت خدمة OCR.space في قراءة الصورة. حاول مجدداً.") from exc
+
+    if payload.get("IsErroredOnProcessing"):
+        detail = payload.get("ErrorMessage") or payload.get("ErrorDetails") or "تعذرت قراءة الصورة."
+        raise RuntimeError(f"OCR.space: {str(detail)[:300]}")
+    parsed = (payload.get("ParsedResults") or [])
+    if not parsed:
+        raise RuntimeError("لم تُرجع خدمة OCR.space أي نتيجة للصورة.")
+    page = parsed[0]
+    parsed_text = page.get("ParsedText") or ""
+    overlay = page.get("TextOverlay") or {}
+    scale_x = original_size[0] / max(sent_size[0], 1)
+    scale_y = original_size[1] / max(sent_size[1], 1)
+
+    def scaled_box(left, top, width, height):
+        return {
+            "left": round(float(left or 0) * scale_x),
+            "top": round(float(top or 0) * scale_y),
+            "width": round(float(width or 0) * scale_x),
+            "height": round(float(height or 0) * scale_y),
+        }
+
+    lines, words = [], []
+    for line in overlay.get("Lines", []):
+        line_words = []
+        for word in line.get("Words", []):
+            value = (word.get("WordText") or "").strip()
+            if not value:
+                continue
+            box = scaled_box(word.get("Left"), word.get("Top"), word.get("Width"), word.get("Height"))
+            words.append({"text": value, "confidence": None, **box})
+            line_words.append(value)
+        if line_words:
+            box = scaled_box(
+                min((w.get("Left", 0) for w in line.get("Words", [])), default=0),
+                line.get("MinTop", 0),
+                max((w.get("Left", 0) + w.get("Width", 0) for w in line.get("Words", [])), default=0)
+                  - min((w.get("Left", 0) for w in line.get("Words", [])), default=0),
+                line.get("MaxHeight", 0),
+            )
+            lines.append({"text": " ".join(line_words), "confidence": None, **box})
+
+    # Engine 3 returns detected tables as Markdown. Convert those rows to the
+    # same cell-map shape used by the 7ajz review screen.
+    table_rows = []
+    for raw_line in parsed_text.splitlines():
+        line = raw_line.strip()
+        if "|" not in line:
+            continue
+        parts = [part.strip() for part in line.strip("|").split("|")]
+        if len(parts) < 2:
+            continue
+        if all(re.fullmatch(r":?-{2,}:?", part.replace(" ", "")) for part in parts):
+            continue
+        table_rows.append(parts)
+    col_count = max((len(row) for row in table_rows), default=0)
+    cell_rows = []
+    for ri, row in enumerate(table_rows):
+        cell_rows.append({
+            "row_index": ri,
+            "cells": [
+                {"column_index": ci, "text": row[ci] if ci < len(row) else "",
+                 "confidence": 0, "parts": []}
+                for ci in range(col_count)
+            ],
+        })
+    cell_map = {
+        "rows": cell_rows,
+        "row_count": len(cell_rows),
+        "column_count": col_count,
+        "source": "OCR.space Engine 3 Markdown table" if cell_rows else "OCR.space text only",
+    }
+    return {
+        "image": filename or f"image-{index}",
+        "image_width": original_size[0],
+        "image_height": original_size[1],
+        "words": words,
+        "lines": lines,
+        "sparse_lines": lines,
+        "line_count": len(lines),
+        "word_count": len(words),
+        "parsed_text": parsed_text,
+        "cell_map": cell_map,
+        "engine": "OCR.space Engine 3",
+        "ocrspace_status": "succeeded",
+        "compressed_bytes": len(image_bytes),
+    }
 
 
 def _azure_request(url: str, key: str, body: bytes | None = None):
@@ -543,7 +711,11 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
                 raise HTTPException(status_code=413, detail="الحجم الإجمالي للصور يتجاوز 20 ميغابايت.")
 
             try:
-                if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY"):
+                if os.getenv("OCRSPACE_API_KEY"):
+                    result = await run_in_threadpool(
+                        recognize_with_ocrspace, raw, upload.filename or f"image-{index}", index
+                    )
+                elif os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY"):
                     result = await run_in_threadpool(
                         recognize_with_azure_layout, raw, upload.filename or f"image-{index}", index
                     )
@@ -566,7 +738,7 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
 
             # Azure already returns layout-aware lines, tables and cells. Keep the
             # Tesseract sparse/grid passes only for the fallback engine.
-            if result.get("engine", "").startswith("Azure"):
+            if result.get("engine", "").startswith(("Azure", "OCR.space")):
                 result["subject"] = subjects[index - 1].strip()
                 results.append(result)
                 del raw
@@ -609,7 +781,7 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
 
     return {
         "ok": True,
-        "engine": "Azure Document Intelligence prebuilt-layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "Tesseract Arabic + English",
+        "engine": "OCR.space Engine 3" if os.getenv("OCRSPACE_API_KEY") else ("Azure Document Intelligence prebuilt-layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "Tesseract Arabic + English"),
         "results": results,
         "notice": "قد يخطئ OCR في قراءة الخط اليدوي أو النقاط. راجع كل خلية يدوياً قبل اعتماد أي علامة.",
     }
