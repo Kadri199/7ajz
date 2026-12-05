@@ -355,6 +355,12 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
             )
             lines.append({"text": " ".join(line_words), "confidence": None, **box})
 
+    if not lines:
+        lines = [
+            {"text": item.strip(), "confidence": None, "left": 0, "top": 0, "width": 0, "height": 0}
+            for item in parsed_text.splitlines() if item.strip()
+        ]
+
     # Engine 3 returns detected tables as Markdown. Convert those rows to the
     # same cell-map shape used by the 7ajz review screen.
     table_rows = []
@@ -375,7 +381,7 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
             "row_index": ri,
             "cells": [
                 {"column_index": ci, "text": row[ci] if ci < len(row) else "",
-                 "confidence": 0, "parts": []}
+                 "confidence": None, "parts": []}
                 for ci in range(col_count)
             ],
         })
