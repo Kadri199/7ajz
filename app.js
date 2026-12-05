@@ -9,6 +9,7 @@ const workbookPanel=document.getElementById("workbookPanel");
 const sheetList=document.getElementById("sheetList");
 const ocrPanel=document.getElementById("ocrPanel");
 const ocrResults=document.getElementById("ocrResults");
+let latestOcrData=null;
 
 // Set this only after deploying the backend. Never put secret API keys here.
 const OCR_API_URL="https://sevenajz-ocr.onrender.com";
@@ -81,14 +82,47 @@ async function inspectWorkbook(file){
   }
 }
 
+function downloadOcrResult(){
+  if(!latestOcrData)return;
+  const blob=new Blob([JSON.stringify(latestOcrData,null,2)],{type:"application/json;charset=utf-8"});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");
+  a.href=url;
+  a.download="7ajz-ocr-result.json";
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
 function showOcrResults(data){
+  latestOcrData=data;
   ocrResults.replaceChildren();
+  const download=document.createElement("button");
+  download.type="button";
+  download.className="download-ocr-btn";
+  download.textContent="تنزيل نتيجة OCR";
+  download.addEventListener("click",downloadOcrResult);
+  ocrResults.append(download);
   (data.results||[]).forEach((result,index)=>{
     const card=document.createElement("article");
     card.className="ocr-image-result";
     const heading=document.createElement("strong");
     heading.textContent=result.image||("الصورة "+(index+1));
     card.append(heading);
+    const sourceFile=imageFiles[index];
+    if(sourceFile){
+      const details=document.createElement("details");
+      details.className="source-image-details";
+      const summary=document.createElement("summary");
+      summary.textContent="عرض الصورة الأصلية";
+      const original=document.createElement("img");
+      original.className="source-image-full";
+      original.src=URL.createObjectURL(sourceFile);
+      original.alt="الصورة الأصلية رقم "+(index+1);
+      details.append(summary,original);
+      card.append(details);
+    }
     if(!result.lines||!result.lines.length){
       const empty=document.createElement("p");
       empty.textContent="لم يتمكن OCR من استخراج نص واضح من هذه الصورة.";
