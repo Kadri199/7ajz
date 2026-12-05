@@ -13,14 +13,14 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.3.3"
+APP_VERSION = "0.3.4"
 logger = logging.getLogger("7ajz.ocr")
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_BYTES = 20 * 1024 * 1024
-MAX_IMAGE_EDGE = 2000
+MAX_IMAGE_EDGE = 1600
 MAX_IMAGE_PIXELS = 25_000_000
-OCR_TIMEOUT_SECONDS = 25
+OCR_TIMEOUT_SECONDS = 60
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 # Reject extremely large/decompression-bomb images before they consume the
