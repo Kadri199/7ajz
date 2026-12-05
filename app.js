@@ -196,11 +196,10 @@ function showOcrResults(data){
         table.className="cell-map-table";
         cellMap.rows.forEach((row,rowIndex)=>{
           const tr=document.createElement("tr");
-          const rowHead=document.createElement("th");
-          rowHead.scope="row";
-          rowHead.textContent=String(rowIndex+1);
-          tr.append(rowHead);
-          (row.cells||[]).forEach((cell)=>{
+          // OCR table cells are commonly returned left-to-right. Reverse them
+          // for the Arabic sheet preview so the rightmost column appears first
+          // (student names), matching the photographed table.
+          [...(row.cells||[])].reverse().forEach((cell)=>{
             const td=document.createElement("td");
             const value=document.createElement("span");
             value.textContent=cell.text||"—";
@@ -209,6 +208,11 @@ function showOcrResults(data){
             td.append(value,score);
             tr.append(td);
           });
+          // Keep the row index at the far left, not before the names column.
+          const rowHead=document.createElement("th");
+          rowHead.scope="row";
+          rowHead.textContent=String(rowIndex+1);
+          tr.append(rowHead);
           table.append(tr);
         });
         wrap.append(table);
