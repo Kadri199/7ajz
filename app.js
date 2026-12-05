@@ -172,3 +172,82 @@ analyzeBtn.addEventListener("click",async()=>{
 if("serviceWorker"in navigator){
   window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}));
 }
+
+
+const testDiagnosticBtn=document.getElementById("testDiagnosticBtn");
+const testDiagnosticResults=document.getElementById("testDiagnosticResults");
+
+function renderTestDiagnostic(data){
+  testDiagnosticResults.replaceChildren();
+  (data.results||[]).forEach((item)=>{
+    const card=document.createElement("article");
+    card.className="diagnostic-card";
+    const title=document.createElement("strong");
+    title.textContent=item.name;
+    card.append(title);
+    if(item.error){
+      const error=document.createElement("p");
+      error.className="diagnostic-error";
+      error.textContent="تعذر الفحص: "+item.error;
+      card.append(error);
+      testDiagnosticResults.append(card);
+      return;
+    }
+    const meta=document.createElement("p");
+    meta.className="diagnostic-meta";
+    meta.textContent="الأبعاد: "+item.width+" × "+item.height+" — خطوط أفقية محتملة: "+item.horizontal_lines.length+" — خطوط عمودية محتملة: "+item.vertical_lines.length;
+    const stage=document.createElement("div");
+    stage.className="diagnostic-image-stage";
+    const image=document.createElement("img");
+    image.src=item.image_url;
+    image.alt=item.name;
+    image.loading="lazy";
+    const overlay=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    overlay.setAttribute("viewBox","0 0 1000 1000");
+    overlay.setAttribute("preserveAspectRatio","none");
+    overlay.setAttribute("aria-hidden","true");
+    item.horizontal_lines.forEach((ratio)=>{
+      const line=document.createElementNS("http://www.w3.org/2000/svg","line");
+      line.setAttribute("x1","0");line.setAttribute("x2","1000");
+      line.setAttribute("y1",String(ratio*1000));line.setAttribute("y2",String(ratio*1000));
+      line.setAttribute("class","detected-horizontal");
+      overlay.append(line);
+    });
+    item.vertical_lines.forEach((ratio)=>{
+      const line=document.createElementNS("http://www.w3.org/2000/svg","line");
+      line.setAttribute("x1",String(ratio*1000));line.setAttribute("x2",String(ratio*1000));
+      line.setAttribute("y1","0");line.setAttribute("y2","1000");
+      line.setAttribute("class","detected-vertical");
+      overlay.append(line);
+    });
+    stage.append(image,overlay);
+    const link=document.createElement("a");
+    link.href=item.image_url;
+    link.target="_blank";
+    link.rel="noopener";
+    link.textContent="فتح الصورة الأصلية";
+    card.append(meta,stage,link);
+    testDiagnosticResults.append(card);
+  });
+}
+
+if(testDiagnosticBtn){
+  testDiagnosticBtn.addEventListener("click",async()=>{
+    testDiagnosticBtn.disabled=true;
+    testDiagnosticBtn.textContent="جارٍ فحص الصورتين…";
+    testDiagnosticResults.replaceChildren();
+    try{
+      const response=await fetch(OCR_API_URL.replace(/\/$/,"")+"/api/diagnose-tests");
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok)throw new Error(data.detail||"تعذر تشغيل الفحص.");
+      renderTestDiagnostic(data);
+      testDiagnosticResults.classList.remove("hidden");
+      statusEl.textContent="اكتمل الفحص الأولي. الخطوط الملونة تقديرات آلية وليست حدود خلايا مؤكدة.";
+    }catch(error){
+      statusEl.textContent=error.message||"تعذر الاتصال بخادم الفحص.";
+    }finally{
+      testDiagnosticBtn.disabled=false;
+      testDiagnosticBtn.textContent="فحص صور الاختبار الموجودة في GitHub";
+    }
+  });
+}
