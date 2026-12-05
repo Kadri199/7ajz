@@ -180,6 +180,41 @@ function showOcrResults(data){
         card.append(stage);
       }
     }
+    const cellMap=result.cell_map;
+    if(cellMap){
+      const cellTitle=document.createElement("h4");
+      cellTitle.textContent="النصوص موزعة حسب خلايا الجدول — "+(result.subject||"المادة");
+      card.append(cellTitle);
+      const cellInfo=document.createElement("p");
+      cellInfo.className="grid-detection-info";
+      cellInfo.textContent=cellMap.error||("تم تقسيم الجدول مبدئياً إلى "+cellMap.row_count+" صفوف و"+cellMap.column_count+" أعمدة. هذا توزيع مكاني للنص فقط، وليس مطابقة نهائية للتلاميذ أو العلامات.");
+      card.append(cellInfo);
+      if(cellMap.rows&&cellMap.rows.length){
+        const wrap=document.createElement("div");
+        wrap.className="cell-map-scroll";
+        const table=document.createElement("table");
+        table.className="cell-map-table";
+        cellMap.rows.forEach((row,rowIndex)=>{
+          const tr=document.createElement("tr");
+          const rowHead=document.createElement("th");
+          rowHead.scope="row";
+          rowHead.textContent=String(rowIndex+1);
+          tr.append(rowHead);
+          (row.cells||[]).forEach((cell)=>{
+            const td=document.createElement("td");
+            const value=document.createElement("span");
+            value.textContent=cell.text||"—";
+            const score=document.createElement("small");
+            score.textContent=cell.text?Math.round((cell.confidence||0)*100)+"٪":"";
+            td.append(value,score);
+            tr.append(td);
+          });
+          table.append(tr);
+        });
+        wrap.append(table);
+        card.append(wrap);
+      }
+    }
     if(sourceFile){
       const details=document.createElement("details");
       details.className="source-image-details";
