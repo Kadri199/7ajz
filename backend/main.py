@@ -17,7 +17,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.6.4"
+APP_VERSION = "0.6.5"
 OCRSPACE_MAX_BYTES = 950 * 1024
 AZURE_API_VERSION = "2024-11-30"
 AZURE_MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -413,27 +413,56 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
                 for ci in range(col_count)
             ],
         })
-    # Use the actual OCR word coordinates plus the detected table rules to
-    # place content into cells. Markdown table order alone is not spatially safe.
+    # Prefer true word coordinates when OCR.space supplies them. If the
+    # provider returns a Markdown table but no word boxes (overlay timeout or
+    # unavailable geometry), use its explicit row/column structure for preview
+    # only. This is not a claim that the values were spatially located.
     try:
         grid = inspect_grid(raw)
         grid["width"] = original_size[0]
         grid["height"] = original_size[1]
         cell_map = map_sparse_text_to_cells(words, grid)
-        cell_map["source"] = "OCR word coordinates + detected table grid"
-        cell_map["reading_direction"] = "rtl"
+        has_positioned_text = any(
+            cell.get("text")
+            for row in cell_map.get("rows", [])
+            for cell in row.get("cells", [])
+        )
+        if not has_positioned_text and cell_rows:
+            cell_map = {
+                "rows": cell_rows,
+                "row_count": len(cell_rows),
+                "column_count": col_count,
+                "source": "OCR.space structured Markdown table (preview order only)",
+                "reading_direction": "rtl",
+                "position_method": "table-order-not-word-coordinates",
+                "notice": "ترتيب نصي مستخرج من جدول OCR؛ لم تتوفر إحداثيات الكلمات للتحقق من مواضعها في الصورة.",
+            }
+        else:
+            cell_map["source"] = "OCR word coordinates + detected table grid"
+            cell_map["reading_direction"] = "rtl"
     except Exception:
-        logger.exception("Coordinate-based cell mapping failed for image %s", index)
+        logger.exception("Cell mapping failed for image %s", index)
         grid = {
             "width": original_size[0], "height": original_size[1],
             "horizontal_lines": [], "vertical_lines": [],
             "error": "تعذر تحديد حدود الجدول آلياً",
         }
-        cell_map = {
-            "rows": [], "row_count": 0, "column_count": 0,
-            "error": "تعذر تحديد حدود الخلايا؛ لم يتم توزيع النص تلقائياً.",
-            "source": "OCR word coordinates; grid detection failed",
-        }
+        if cell_rows:
+            cell_map = {
+                "rows": cell_rows,
+                "row_count": len(cell_rows),
+                "column_count": col_count,
+                "source": "OCR.space structured Markdown table (preview order only)",
+                "reading_direction": "rtl",
+                "position_method": "table-order-not-word-coordinates",
+                "notice": "ترتيب نصي مستخرج من جدول OCR؛ لم تتوفر إحداثيات الكلمات للتحقق من مواضعها في الصورة.",
+            }
+        else:
+            cell_map = {
+                "rows": [], "row_count": 0, "column_count": 0,
+                "error": "تعذر تحديد الخلايا ولم يُعثر على جدول نصي منظم.",
+                "source": "OCR word coordinates; grid detection failed",
+            }
     return {
         "image": filename or f"image-{index}",
         "image_width": original_size[0],
