@@ -18,7 +18,7 @@ const OCR_API_URL="https://sevenajz-ocr.onrender.com";
 let excelFile=null;
 let imageFiles=[];
 const MAX_EXCEL=10*1024*1024;
-const MAX_IMAGE=4*1024*1024;
+const MAX_IMAGE=5*1024*1024;
 const MAX_IMAGES=10;
 const fmt=n=>n<1048576?(n/1024).toFixed(0)+" KB":(n/1048576).toFixed(1)+" MB";
 
@@ -82,7 +82,7 @@ imagesInput.addEventListener("change",()=>{
   const chosen=Array.from(imagesInput.files||[]);
   if(chosen.length>MAX_IMAGES){alert("يمكن اختيار 10 صور كحد أقصى.");imagesInput.value="";return;}
   const invalid=chosen.find(f=>f.size>MAX_IMAGE);
-  if(invalid){alert("الصورة "+invalid.name+" أكبر من 4 MB (حد Azure المجاني).");imagesInput.value="";return;}
+  if(invalid){alert("الصورة "+invalid.name+" أكبر من 5 MB.");imagesInput.value="";return;}
   if(chosen.some(f=>!f.type.startsWith("image/"))){alert("توجد ملفات ليست صوراً.");return;}
   imageFiles=chosen;
   imageSubjects=chosen.map(()=> "");
@@ -205,7 +205,7 @@ function showOcrResults(data){
             const value=document.createElement("span");
             value.textContent=cell.text||"—";
             const score=document.createElement("small");
-            score.textContent=cell.text?Math.round((cell.confidence||0)*100)+"٪":"";
+            score.textContent=cell.text?(cell.confidence==null?"":Math.round(cell.confidence*100)+"٪"):"";
             td.append(value,score);
             tr.append(td);
           });
@@ -237,7 +237,7 @@ function showOcrResults(data){
         const value=document.createElement("span");
         const confidence=document.createElement("small");
         value.textContent=line.text;
-        confidence.textContent="ثقة OCR: "+Math.round((line.confidence||0)*100)+"٪";
+        confidence.textContent=line.confidence==null?"لم تُقدّر الثقة":("ثقة OCR: "+Math.round(line.confidence*100)+"٪");
         row.append(value,confidence);
         card.append(row);
       });
@@ -255,7 +255,7 @@ function showOcrResults(data){
       const value=document.createElement("span");
       const confidence=document.createElement("small");
       value.textContent=line.text;
-      confidence.textContent="ثقة OCR: "+Math.round((line.confidence||0)*100)+"٪";
+      confidence.textContent=line.confidence==null?"لم تُقدّر الثقة":("ثقة OCR: "+Math.round(line.confidence*100)+"٪");
       row.append(value,confidence);
       originalTitle.append(row);
     });
