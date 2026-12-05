@@ -12,3 +12,18 @@
 .source-image-details{margin:7px 0 10px;border:1px solid var(--line);border-radius:9px;padding:8px;background:#fff}
 .source-image-details summary{font-size:10px;color:var(--blue);font-weight:700;cursor:pointer}
 .source-image-full{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;margin-top:9px;border-radius:7px;background:#eef1f5}
+
+
+.diagnostic-intro{font-size:10px;color:var(--muted);line-height:1.8;margin:0 0 10px}
+.diagnostic-results{display:grid;gap:13px;margin-top:12px}
+.diagnostic-card{border:1px solid var(--line);border-radius:11px;padding:10px;background:#fbfcfe;overflow:hidden}
+.diagnostic-card>strong{display:block;font-size:11px;color:var(--navy);margin-bottom:5px}
+.diagnostic-meta{font-size:9px;color:var(--muted);line-height:1.8}
+.diagnostic-image-stage{position:relative;width:100%;margin:8px auto 5px;line-height:0;background:#edf1f5}
+.diagnostic-image-stage img{display:block;width:100%;height:auto}
+.diagnostic-image-stage svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.diagnostic-image-stage line{stroke-width:2;vector-effect:non-scaling-stroke;opacity:.8}
+.diagnostic-image-stage .detected-horizontal{stroke:#e33d3d}
+.diagnostic-image-stage .detected-vertical{stroke:#1676e8}
+.diagnostic-card a{font-size:10px;color:var(--blue)}
+.diagnostic-error{font-size:10px;color:#b42318;overflow-wrap:anywhere}
