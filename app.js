@@ -312,7 +312,7 @@ function arabicDigits(value){
 function extractRowValues(row){
   const cells=[...(row.cells||[])].sort((a,b)=>a.column_index-b.column_index);
   const names=cells.map(c=>String(c.text||"").trim()).filter(t=>t && !/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(t) && !/^[\d٠-٩.,٫]+$/.test(t));
-  const marks=cells.map(c=>arabicDigits(c.text)).filter(t=>t && /^[+-]?\d+(?:\.\d+)?$/.test(t) && Number(t)>=0 && Number(t)<=20);
+  const marks=cells.map(c=>arabicDigits(c.text)).filter(t=>t && /^[+-]?\d+(?:\.\d+)?$/.test(t) && Number(t)>=0 && Number(t)<=20).reverse(); // RTL workbook: first mark column is nearest the names (rightmost mark).
   return {nameText:names.join(" ").trim(),nameTokens:names,marks};
 }
 function buildExcelReview(data){
