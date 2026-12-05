@@ -35,3 +35,12 @@ Tesseract is a lightweight baseline and is mainly suited to printed text. It may
 Uploaded images are not intentionally persisted by the application code. This does not guarantee that the hosting provider retains no infrastructure or security logs. Use anonymized examples first. Do not upload identifiable student records until the hosting arrangement and applicable consent/privacy requirements have been reviewed.
 
 Never assign a grade automatically when the name or mark is uncertain; require teacher confirmation.
+
+
+## Azure Document Intelligence (optional OCR provider)
+- Configure the Render environment variables `AZURE_DI_ENDPOINT` and `AZURE_DI_KEY` to enable Azure's `prebuilt-layout` model.
+- The API key is read only by the backend and is never sent to the browser.
+- When both variables are present, `POST /api/ocr` uses Azure Layout and returns detected lines, words, and table cells. Otherwise it falls back to Tesseract.
+- Azure F0 accepts files up to 4 MB. The frontend upload limit is therefore 4 MB per image.
+- Create the Azure resource using the Free (F0) pricing tier only. Do not switch to Standard (S0) without explicit approval.
+- Azure supports Arabic in its handwritten Layout language list, but handwriting recognition is not guaranteed. Every extracted mark still requires teacher review.
