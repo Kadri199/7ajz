@@ -192,21 +192,39 @@ function showOcrResults(data){
       details.append(summary,original);
       card.append(details);
     }
-    if(!result.lines||!result.lines.length){
-      const empty=document.createElement("p");
-      empty.textContent="لم يتمكن OCR من استخراج نص واضح من هذه الصورة.";
-      card.append(empty);
-    }else{
-      result.lines.forEach(line=>{
+    const sparseTitle=document.createElement("h4");
+    sparseTitle.textContent="القراءة المحسّنة للنصوص المتفرقة";
+    card.append(sparseTitle);
+    const sparseLines=result.sparse_lines||[];
+    if(sparseLines.length){
+      sparseLines.forEach(line=>{
         const row=document.createElement("p");
         const value=document.createElement("span");
         const confidence=document.createElement("small");
         value.textContent=line.text;
-        confidence.textContent="ثقة النموذج: "+Math.round((line.confidence||0)*100)+"٪";
+        confidence.textContent="ثقة OCR: "+Math.round((line.confidence||0)*100)+"٪";
         row.append(value,confidence);
         card.append(row);
       });
+    }else{
+      const empty=document.createElement("p");
+      empty.textContent="لم تنتج المحاولة المحسّنة نصوصاً إضافية.";
+      card.append(empty);
     }
+    const originalTitle=document.createElement("details");
+    const originalSummary=document.createElement("summary");
+    originalSummary.textContent="عرض نتيجة القراءة القديمة (الصفحة كاملة)";
+    originalTitle.append(originalSummary);
+    (result.lines||[]).forEach(line=>{
+      const row=document.createElement("p");
+      const value=document.createElement("span");
+      const confidence=document.createElement("small");
+      value.textContent=line.text;
+      confidence.textContent="ثقة OCR: "+Math.round((line.confidence||0)*100)+"٪";
+      row.append(value,confidence);
+      originalTitle.append(row);
+    });
+    card.append(originalTitle);
     ocrResults.append(card);
   });
   ocrPanel.classList.remove("hidden");
