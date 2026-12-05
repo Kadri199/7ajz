@@ -14,7 +14,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.3.9"
+APP_VERSION = "0.4.0"
 logger = logging.getLogger("7ajz.ocr")
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -244,6 +244,69 @@ TEST_IMAGES = [
 ]
 
 
+def infer_table_rows(horizontal_lines):
+    """Keep the longest near-uniform run of row rules, excluding title/text rules."""
+    values = sorted(set(float(v) for v in horizontal_lines))
+    if len(values) < 4:
+        return values
+    gaps = sorted(b - a for a, b in zip(values, values[1:]) if 0.025 <= b - a <= 0.09)
+    if not gaps:
+        return values
+    step = gaps[len(gaps) // 2]
+    best = []
+    for start in range(len(values)):
+        chain = [values[start]]
+        for value in values[start + 1:]:
+            gap = value - chain[-1]
+            if 0.025 <= gap <= 0.09 and abs(gap - step) <= max(0.008, step * 0.22):
+                chain.append(value)
+            elif gap > step * 1.65:
+                break
+        if len(chain) > len(best):
+            best = chain
+    return best if len(best) >= 4 else values
+
+
+def map_sparse_text_to_cells(sparse_lines, grid):
+    """Assign OCR text regions to geometric table cells by their centers."""
+    ys = infer_table_rows(grid.get("horizontal_lines", []))
+    xs = sorted(set(float(v) for v in grid.get("vertical_lines", [])))
+    if len(xs) < 2 or len(ys) < 2:
+        return {"rows": [], "row_count": 0, "column_count": 0, "error": "لم يتم تحديد شبكة خلايا كافية."}
+    row_count, col_count = len(ys) - 1, len(xs) - 1
+    cells = [[[] for _ in range(col_count)] for _ in range(row_count)]
+    for item in sparse_lines:
+        cx = (float(item.get("left", 0)) + float(item.get("width", 0)) / 2) / max(grid.get("width", 1), 1)
+        cy = (float(item.get("top", 0)) + float(item.get("height", 0)) / 2) / max(grid.get("height", 1), 1)
+        row = next((i for i in range(row_count) if ys[i] <= cy <= ys[i + 1]), None)
+        col = next((i for i in range(col_count) if xs[i] <= cx <= xs[i + 1]), None)
+        if row is not None and col is not None:
+            cells[row][col].append({
+                "text": item.get("text", ""),
+                "confidence": item.get("confidence", 0),
+                "box": {k: item.get(k, 0) for k in ("left", "top", "width", "height")},
+            })
+    rows = []
+    for ri, row_cells in enumerate(cells):
+        rows.append({
+            "row_index": ri,
+            "top": ys[ri],
+            "bottom": ys[ri + 1],
+            "cells": [
+                {
+                    "column_index": ci,
+                    "left": xs[ci],
+                    "right": xs[ci + 1],
+                    "text": " ".join(part["text"] for part in parts),
+                    "confidence": round(sum(part["confidence"] for part in parts) / len(parts), 3) if parts else 0,
+                    "parts": parts,
+                }
+                for ci, parts in enumerate(row_cells)
+            ],
+        })
+    return {"rows": rows, "row_count": row_count, "column_count": col_count}
+
+
 def inspect_grid(raw: bytes):
     """Estimate table rules from dark-pixel projections; this is diagnostic only."""
     with Image.open(io.BytesIO(raw)) as opened:
@@ -375,6 +438,15 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
                     "vertical_lines": [],
                     "error": "تعذر تحديد خطوط الجدول آلياً",
                 }
+            # Group sparse OCR detections into estimated table cells for review.
+            # This is spatial grouping only; it does not certify a mark or student.
+            try:
+                result["cell_map"] = await run_in_threadpool(
+                    map_sparse_text_to_cells, result.get("sparse_lines", []), result["grid"]
+                )
+            except Exception:
+                logger.exception("Cell mapping failed for image %s", index)
+                result["cell_map"] = {"rows": [], "row_count": 0, "column_count": 0, "error": "تعذر ربط النصوص بالخلايا."}
             result["subject"] = subjects[index - 1].strip()
             results.append(result)
             del raw
