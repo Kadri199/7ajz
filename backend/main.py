@@ -17,7 +17,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.6.6"
+APP_VERSION = "0.7.0-rowwise-test"
 OCRSPACE_MAX_BYTES = 950 * 1024
 AZURE_API_VERSION = "2024-11-30"
 AZURE_MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -84,10 +84,10 @@ async def health():
         "ok": True,
         "service": "7ajz-ocr",
         "version": APP_VERSION,
-        "engine": "OCR.space Engine 3" if os.getenv("OCRSPACE_API_KEY") else ("Azure Document Intelligence Layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "Tesseract Arabic + English"),
+        "engine": "OCR.space Engine 3 (row-by-row test)" if os.getenv("OCRSPACE_API_KEY") else ("Azure Document Intelligence Layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "Tesseract Arabic + English"),
         "ocrspace_configured": bool(os.getenv("OCRSPACE_API_KEY")),
         "azure_configured": bool(os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY")),
-        "mode": "ocrspace-engine-3" if os.getenv("OCRSPACE_API_KEY") else ("azure-layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "lightweight-baseline"),
+        "mode": "ocrspace-engine-3-rowwise-test" if os.getenv("OCRSPACE_API_KEY") else ("azure-layout" if os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY") else "lightweight-baseline"),
     }
 
 
