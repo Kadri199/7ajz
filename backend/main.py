@@ -852,11 +852,16 @@ def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
                 adjusted = dict(line)
                 adjusted["top"] = float(adjusted.get("top", 0)) + top
                 all_lines.append(adjusted)
-            parsed_rows.append(row_result.get("parsed_text", ""))
+            row_text = str(row_result.get("parsed_text") or "")
+            parsed_rows.append(row_text)
             row_reports.append({
                 "row_index": row_index,
                 "status": "succeeded" if row_words and not tiny_boxes else "needs_review",
                 "word_count": len(row_words),
+                "parsed_text_length": len(row_text),
+                "parsed_text_preview": row_text[:180],
+                "overlay_word_count": len(row_result.get("words") or []),
+                "line_count": len(row_lines),
                 "error": (
                     "اكتُشفت أجزاء OCR صغيرة جداً قرب حدود الصف؛ عُزلت وتحتاج الخلايا إلى مراجعة يدوية."
                     if tiny_boxes else (
