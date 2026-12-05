@@ -969,7 +969,7 @@ async def fill_workbook(
     updates: str = Form(...),
     overwrite: str = Form("false"),
 ):
-    """Write reviewed marks into a copy of the uploaded workbook using names only."""
+    """Write reviewed marks into a copy of the workbook by fixed worksheet row, not OCR name matching."""
     try:
         from openpyxl import load_workbook
         payload = json.loads(updates)
@@ -982,25 +982,23 @@ async def fill_workbook(
         allow_overwrite = str(overwrite).lower() == "true"
         for item in payload:
             subject = str(item.get("subject", "")).strip()
-            student_name = str(item.get("student_name", "")).strip()
             marks = item.get("marks")
+            row_number = item.get("row_number")
             if subject not in wb.sheetnames:
                 raise ValueError(f"لم يتم العثور على صفحة المادة: {subject}")
-            if not student_name or not isinstance(marks, list) or not marks:
-                raise ValueError("بيانات التلميذ أو العلامات غير مكتملة.")
+            if not isinstance(marks, list) or not marks:
+                raise ValueError("قائمة العلامات غير مكتملة.")
             ws = wb[subject]
-            wanted = _norm_student_name(student_name)
-            matches = []
-            for row in range(9, ws.max_row + 1):
-                surname = ws.cell(row, 2).value
-                first = ws.cell(row, 3).value
-                if surname is None or first is None:
-                    continue
-                if _norm_student_name(f"{surname} {first}") == wanted:
-                    matches.append(row)
-            if len(matches) != 1:
-                raise ValueError(f"الاسم '{student_name}' غير فريد أو غير موجود في صفحة {subject}.")
-            row = matches[0]
+            try:
+                row = int(row_number)
+            except (TypeError, ValueError):
+                raise ValueError("رقم صف Excel غير صالح.")
+            if row < 9 or row > ws.max_row:
+                raise ValueError(f"الصف {row} خارج نطاق التلاميذ في صفحة {subject}.")
+            # Row identity comes from its fixed position in the photographed list.
+            # Names are only checked for a non-empty pupil row; they are never OCR-matched.
+            if ws.cell(row, 2).value in (None, "") or ws.cell(row, 3).value in (None, ""):
+                raise ValueError(f"الصف {row} في صفحة {subject} لا يحتوي على تلميذ؛ أوقفنا الإدراج لتجنب إزاحة العلامات.")
             mark_cols = []
             for col in range(5, ws.max_column + 1):
                 heading = str(ws.cell(8, col).value or "")
@@ -1010,8 +1008,10 @@ async def fill_workbook(
                 if "/10" in heading or "/20" in heading or (code is not None and str(code).isdigit()):
                     mark_cols.append(col)
             if len(mark_cols) != len(marks):
-                raise ValueError(f"عدد العلامات لا يطابق أعمدة صفحة {subject} للتلميذ {student_name}.")
+                raise ValueError(f"عدد العلامات لا يطابق أعمدة صفحة {subject} في الصف {row}.")
             for col, mark in zip(mark_cols, marks):
+                if mark is None or str(mark).strip() == "":
+                    continue
                 try:
                     number = float(mark)
                 except (TypeError, ValueError):
@@ -1020,7 +1020,7 @@ async def fill_workbook(
                     raise ValueError("يجب أن تكون العلامات بين 0 و20.")
                 current = ws.cell(row, col).value
                 if current not in (None, "") and not allow_overwrite:
-                    raise ValueError(f"توجد علامة سابقة للتلميذ {student_name} في صفحة {subject}. فعّل خيار الاستبدال بعد المراجعة.")
+                    raise ValueError(f"توجد علامة سابقة في صفحة {subject}، الصف {row}. فعّل خيار الاستبدال بعد المراجعة.")
                 ws.cell(row, col).value = number
         output = io.BytesIO()
         wb.save(output)
@@ -1039,7 +1039,6 @@ async def fill_workbook(
         raise HTTPException(status_code=400, detail=f"تعذر معالجة ملف Excel: {str(exc)[:180]}")
     finally:
         await workbook.close()
-
 
 
 @app.post("/api/ocr")
