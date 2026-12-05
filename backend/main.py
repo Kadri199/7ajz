@@ -17,7 +17,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.6.1"
 OCRSPACE_MAX_BYTES = 950 * 1024
 AZURE_API_VERSION = "2024-11-30"
 AZURE_MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -302,18 +302,38 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
         },
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(request, timeout=90) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:350]
-        if exc.code in (401, 403):
-            raise ValueError("رفض OCR.space مفتاح API. تحقق من OCRSPACE_API_KEY في Render.") from exc
-        if exc.code == 429:
-            raise ValueError("تم بلوغ حد OCR.space المجاني مؤقتاً. حاول لاحقاً.") from exc
-        raise RuntimeError(f"OCR.space API error {exc.code}: {detail}") from exc
-    except TimeoutError as exc:
-        raise TimeoutError("تأخرت خدمة OCR.space في قراءة الصورة. حاول مجدداً.") from exc
+    payload = None
+    # OCR.space Engine 3 sometimes returns E563/504 after its one-minute
+    # processing limit. Retry once with the same compressed image; do not
+    # retry authentication, quota, or other permanent errors.
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:350]
+            is_engine_timeout = exc.code == 504 and (
+                "E563" in detail or "timed out" in detail.lower()
+            )
+            if is_engine_timeout and attempt == 0:
+                time.sleep(2)
+                continue
+            if exc.code in (401, 403):
+                raise ValueError("رفض OCR.space مفتاح API. تحقق من OCRSPACE_API_KEY في Render.") from exc
+            if exc.code == 429:
+                raise ValueError("تم بلوغ حد OCR.space المجاني مؤقتاً. حاول لاحقاً.") from exc
+            if is_engine_timeout:
+                raise TimeoutError("انتهت مهلة OCR.space مرتين. جرّب صورة أوضح أو أصغر.") from exc
+            raise RuntimeError(f"OCR.space API error {exc.code}: {detail}") from exc
+        except TimeoutError as exc:
+            if attempt == 0:
+                time.sleep(2)
+                continue
+            raise TimeoutError("تأخرت خدمة OCR.space مرتين في قراءة الصورة. حاول مجدداً.") from exc
+
+    if payload is None:
+        raise TimeoutError("لم تُكمل خدمة OCR.space قراءة الصورة بعد إعادة المحاولة.")
 
     if payload.get("IsErroredOnProcessing"):
         detail = payload.get("ErrorMessage") or payload.get("ErrorDetails") or "تعذرت قراءة الصورة."
