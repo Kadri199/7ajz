@@ -953,6 +953,95 @@ def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
 
 
 
+
+def _norm_student_name(value: str) -> str:
+    import unicodedata
+    value = unicodedata.normalize("NFKC", str(value or ""))
+    value = re.sub(r"[\u064B-\u065F\u0670\u0640]", "", value)
+    value = re.sub(r"[أإآٱ]", "ا", value).replace("ى", "ي").replace("ة", "ه")
+    value = re.sub(r"[ؤئ]", "ء", value)
+    return " ".join(re.findall(r"[\w]+", value.lower(), flags=re.UNICODE))
+
+
+@app.post("/api/fill-workbook")
+async def fill_workbook(
+    workbook: UploadFile = File(...),
+    updates: str = Form(...),
+    overwrite: str = Form("false"),
+):
+    """Write reviewed marks into a copy of the uploaded workbook using names only."""
+    try:
+        from openpyxl import load_workbook
+        payload = json.loads(updates)
+        if not isinstance(payload, list) or not payload or len(payload) > 1000:
+            raise ValueError("قائمة التحديثات فارغة أو غير صالحة.")
+        raw = await workbook.read(10 * 1024 * 1024 + 1)
+        if len(raw) > 10 * 1024 * 1024:
+            raise ValueError("ملف Excel أكبر من 10 ميغابايت.")
+        wb = load_workbook(io.BytesIO(raw))
+        allow_overwrite = str(overwrite).lower() == "true"
+        for item in payload:
+            subject = str(item.get("subject", "")).strip()
+            student_name = str(item.get("student_name", "")).strip()
+            marks = item.get("marks")
+            if subject not in wb.sheetnames:
+                raise ValueError(f"لم يتم العثور على صفحة المادة: {subject}")
+            if not student_name or not isinstance(marks, list) or not marks:
+                raise ValueError("بيانات التلميذ أو العلامات غير مكتملة.")
+            ws = wb[subject]
+            wanted = _norm_student_name(student_name)
+            matches = []
+            for row in range(9, ws.max_row + 1):
+                surname = ws.cell(row, 2).value
+                first = ws.cell(row, 3).value
+                if surname is None or first is None:
+                    continue
+                if _norm_student_name(f"{surname} {first}") == wanted:
+                    matches.append(row)
+            if len(matches) != 1:
+                raise ValueError(f"الاسم '{student_name}' غير فريد أو غير موجود في صفحة {subject}.")
+            row = matches[0]
+            mark_cols = []
+            for col in range(5, ws.max_column + 1):
+                heading = str(ws.cell(8, col).value or "")
+                code = ws.cell(7, col).value
+                if "ملاحظ" in heading or "obs" in heading.lower():
+                    continue
+                if "/10" in heading or "/20" in heading or (code is not None and str(code).isdigit()):
+                    mark_cols.append(col)
+            if len(mark_cols) != len(marks):
+                raise ValueError(f"عدد العلامات لا يطابق أعمدة صفحة {subject} للتلميذ {student_name}.")
+            for col, mark in zip(mark_cols, marks):
+                try:
+                    number = float(mark)
+                except (TypeError, ValueError):
+                    raise ValueError("توجد علامة غير رقمية.")
+                if not 0 <= number <= 20:
+                    raise ValueError("يجب أن تكون العلامات بين 0 و20.")
+                current = ws.cell(row, col).value
+                if current not in (None, "") and not allow_overwrite:
+                    raise ValueError(f"توجد علامة سابقة للتلميذ {student_name} في صفحة {subject}. فعّل خيار الاستبدال بعد المراجعة.")
+                ws.cell(row, col).value = number
+        output = io.BytesIO()
+        wb.save(output)
+        output.seek(0)
+        from fastapi.responses import StreamingResponse
+        filename = (workbook.filename or "7ajz-filled.xlsx").rsplit(".", 1)[0] + "_7ajz-filled.xlsx"
+        return StreamingResponse(
+            output,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Workbook fill failed")
+        raise HTTPException(status_code=400, detail=f"تعذر معالجة ملف Excel: {str(exc)[:180]}")
+    finally:
+        await workbook.close()
+
+
+
 @app.post("/api/ocr")
 async def recognize_images(files: list[UploadFile] = File(...), subjects: list[str] = Form(...)):
     if not files:
