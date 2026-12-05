@@ -9,12 +9,20 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
+from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 MAX_FILES = 10
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_EDGE = 2000
+MAX_IMAGE_PIXELS = 25_000_000
+OCR_TIMEOUT_SECONDS = 25
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
+# Reject extremely large/decompression-bomb images before they consume the
+# small memory budget available on the free service.
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 app = FastAPI(
     title="7ajz OCR API",
@@ -39,6 +47,11 @@ _requests: dict[str, Deque[float]] = defaultdict(deque)
 RATE_LIMIT = 5
 RATE_WINDOW_SECONDS = 60
 
+# Tesseract is memory/CPU intensive. Run only one OCR job at a time so
+# multiple uploads cannot exhaust the free instance's limited resources.
+import asyncio
+OCR_SEMAPHORE = asyncio.Semaphore(1)
+
 
 @app.middleware("http")
 async def simple_rate_limit(request: Request, call_next):
@@ -55,13 +68,65 @@ async def simple_rate_limit(request: Request, call_next):
 
 
 @app.get("/health")
-def health():
+async def health():
+    # Keep this endpoint responsive even while Tesseract is processing.
     return {
         "ok": True,
         "service": "7ajz-ocr",
         "version": APP_VERSION,
         "engine": "Tesseract Arabic + English",
         "mode": "lightweight-baseline",
+    }
+
+
+def recognize_one_image(raw: bytes, filename: str, index: int):
+    """CPU-heavy image preparation and OCR; called in a worker thread."""
+    try:
+        with Image.open(io.BytesIO(raw)) as opened:
+            image = ImageOps.exif_transpose(opened)
+            image.load()
+            image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
+            image = image.convert("L")
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise ValueError(f"تعذر فتح الصورة رقم {index} أو أن أبعادها كبيرة جدًا.")
+
+    try:
+        data = pytesseract.image_to_data(
+            image,
+            lang="ara+eng",
+            config="--oem 1 --psm 6",
+            output_type=Output.DICT,
+            timeout=OCR_TIMEOUT_SECONDS,
+        )
+    except pytesseract.TesseractTimeoutError:
+        raise TimeoutError(f"استغرقت قراءة الصورة رقم {index} وقتًا طويلًا. جرّب صورة أوضح أو أصغر.")
+
+    lines_by_key = {}
+    for i, word in enumerate(data.get("text", [])):
+        value = (word or "").strip()
+        try:
+            confidence = float(data["conf"][i])
+        except (ValueError, TypeError, KeyError):
+            confidence = -1
+        if not value or confidence < 0:
+            continue
+        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        entry = lines_by_key.setdefault(key, {"words": [], "confidences": []})
+        entry["words"].append(value)
+        entry["confidences"].append(confidence / 100.0)
+
+    lines = [
+        {
+            "text": " ".join(entry["words"]),
+            "confidence": round(sum(entry["confidences"]) / len(entry["confidences"]), 4),
+        }
+        for entry in lines_by_key.values()
+        if entry["words"]
+    ]
+    return {
+        "image": filename or f"image-{index}",
+        "lines": lines,
+        "line_count": len(lines),
     }
 
 
@@ -75,61 +140,36 @@ async def recognize_images(files: list[UploadFile] = File(...)):
     results = []
     total_bytes = 0
 
-    for index, upload in enumerate(files, start=1):
-        if upload.content_type not in ALLOWED_TYPES:
-            raise HTTPException(status_code=415, detail=f"الصورة {index}: الصيغة غير مدعومة.")
-        raw = await upload.read(MAX_FILE_BYTES + 1)
-        if len(raw) > MAX_FILE_BYTES:
-            raise HTTPException(status_code=413, detail=f"الصورة {index} تتجاوز 5 ميغابايت.")
-        total_bytes += len(raw)
-        if total_bytes > MAX_TOTAL_BYTES:
-            raise HTTPException(status_code=413, detail="الحجم الإجمالي للصور يتجاوز 20 ميغابايت.")
+    async with OCR_SEMAPHORE:
+        for index, upload in enumerate(files, start=1):
+            if upload.content_type not in ALLOWED_TYPES:
+                raise HTTPException(status_code=415, detail=f"الصورة {index}: الصيغة غير مدعومة.")
 
-        try:
-            image = Image.open(io.BytesIO(raw)).convert("RGB")
-            image = ImageOps.exif_transpose(image)
-            # Upscale small camera text for a fair lightweight OCR baseline.
-            if image.width < 1600:
-                ratio = 1600 / image.width
-                image = image.resize((1600, int(image.height * ratio)))
-        except (UnidentifiedImageError, OSError):
-            raise HTTPException(status_code=400, detail=f"تعذر فتح الصورة رقم {index}.")
+            raw = await upload.read(MAX_FILE_BYTES + 1)
+            if len(raw) > MAX_FILE_BYTES:
+                raise HTTPException(status_code=413, detail=f"الصورة {index} تتجاوز 5 ميغابايت.")
+            total_bytes += len(raw)
+            if total_bytes > MAX_TOTAL_BYTES:
+                raise HTTPException(status_code=413, detail="الحجم الإجمالي للصور يتجاوز 20 ميغابايت.")
 
-        try:
-            data = pytesseract.image_to_data(
-                image,
-                lang="ara+eng",
-                config="--oem 1 --psm 6",
-                output_type=Output.DICT,
-            )
-            lines_by_key = {}
-            for i, word in enumerate(data.get("text", [])):
-                value = (word or "").strip()
-                try:
-                    confidence = float(data["conf"][i])
-                except (ValueError, TypeError, KeyError):
-                    confidence = -1
-                if not value or confidence < 0:
-                    continue
-                key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-                entry = lines_by_key.setdefault(key, {"words": [], "confidences": []})
-                entry["words"].append(value)
-                entry["confidences"].append(confidence / 100.0)
+            try:
+                result = await run_in_threadpool(
+                    recognize_one_image,
+                    raw,
+                    upload.filename or f"image-{index}",
+                    index,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            except TimeoutError as exc:
+                raise HTTPException(status_code=504, detail=str(exc))
+            except Exception:
+                raise HTTPException(status_code=500, detail=f"حدث خطأ أثناء قراءة الصورة رقم {index}.")
+            finally:
+                await upload.close()
 
-            lines = [
-                {"text": " ".join(entry["words"]), "confidence": round(sum(entry["confidences"]) / len(entry["confidences"]), 4)}
-                for entry in lines_by_key.values()
-                if entry["words"]
-            ]
-            results.append({
-                "image": upload.filename or f"image-{index}",
-                "lines": lines,
-                "line_count": len(lines),
-            })
-        except Exception:
-            raise HTTPException(status_code=500, detail=f"حدث خطأ أثناء قراءة الصورة رقم {index}.")
-
-        del image, raw
+            results.append(result)
+            del raw
 
     return {
         "ok": True,
