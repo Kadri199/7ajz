@@ -9,38 +9,40 @@ Mobile-first Arabic RTL web app for helping teachers transfer handwritten studen
 - PWA manifest and service worker.
 - OCR preview area; browser calls the OCR server only after its URL is configured.
 
-## OCR backend — lightweight test stage
-The `backend/` folder contains a FastAPI API using Tesseract Arabic + English as a lightweight baseline:
-- `GET /health`
-- `POST /api/ocr` with multipart `files`
-- Up to 10 images, 5 MB each, 20 MB total.
-- Extracted text lines and estimated OCR confidence are returned.
-- Images are decoded and processed in memory; application code does not intentionally save uploaded photos.
-- A simple per-IP request limit is included.
+## OCR backend
+The FastAPI backend supports:
+- **OCR.space Engine 3** as the preferred provider when `OCRSPACE_API_KEY` is configured.
+- Azure Document Intelligence Layout as an optional legacy provider.
+- Tesseract Arabic + English as a fallback when no cloud key is configured.
+- `GET /health` and `POST /api/ocr`.
+- Up to 10 images, 5 MB each, 20 MB total at the 7ajz server.
+- OCR.space Engine 3 has a 1 MB provider upload limit; 7ajz compresses each image in memory before sending it.
+- OCR.space free quota currently lists 1,000 Engine 3 conversions/month, plus a 500 requests/day/IP limit. Provider limits can change; check its current API page.
+- Engine 3 can return Markdown tables and text overlays. Coordinates may be less precise than the dedicated layout engines, and the teacher must review every mark.
 
+## Configure OCR.space
+1. Get a free API key from https://ocr.space/ocrapi (use the free API key registration link).
+2. In Render, open the `sevenajz-ocr` service → Environment.
+3. Add `OCRSPACE_API_KEY` with the key you received by email.
+4. Save and wait for the automatic deployment.
+5. Check `/health`; it should report `OCR.space Engine 3` and `ocrspace_configured: true`.
+
+The API key stays on the backend and is never placed in browser JavaScript. Do not send the key in chat or commit it to GitHub.
+
+## Render hosting
 A Render Blueprint is provided in `render.yaml` for a **Free** Docker web service. The free service sleeps after 15 minutes without traffic and wakes in about a minute. It can be restarted by the host. Do not upgrade to a paid plan.
 
+## Privacy and student data
+OCR.space's published privacy policy says uploaded documents are deleted after processing, while API access IP addresses are logged for one month. The 7ajz application also does not intentionally persist uploaded images. Hosting providers may retain infrastructure/security logs. Use anonymized test images first and review local consent/privacy requirements before processing identifiable student records.
+
 ## Important OCR limitation
-Tesseract is a lightweight baseline and is mainly suited to printed text. It may perform poorly on handwritten Arabic names and handwritten grades. This deployment is only to test the endpoint and compare recognition on anonymized sample images; it is not yet suitable for transferring real marks. Do not treat its confidence value as proof that a name or grade is correct.
+OCR.space Engine 3 advertises handwriting and table recognition, including 200+ languages, but this does not guarantee accurate recognition of handwritten Arabic grades in every photo. Engine 3 prioritizes table/text recognition over precise word coordinates. No name or mark should be assigned automatically when uncertain; require teacher confirmation.
 
 ## Not implemented yet
-- Live OCR server deployment and frontend endpoint configuration.
-- Reliable handwriting-specific Arabic recognition validation.
+- Reliable validation on a representative set of handwritten Arabic mark sheets.
 - Subject/criterion/student matching.
 - Grade extraction and safe name matching.
 - Review/edit workflow and red X insertion.
 - Writing a new copy of the original Excel workbook.
 
-## Privacy
-Uploaded images are not intentionally persisted by the application code. This does not guarantee that the hosting provider retains no infrastructure or security logs. Use anonymized examples first. Do not upload identifiable student records until the hosting arrangement and applicable consent/privacy requirements have been reviewed.
-
 Never assign a grade automatically when the name or mark is uncertain; require teacher confirmation.
-
-
-## Azure Document Intelligence (optional OCR provider)
-- Configure the Render environment variables `AZURE_DI_ENDPOINT` and `AZURE_DI_KEY` to enable Azure's `prebuilt-layout` model.
-- The API key is read only by the backend and is never sent to the browser.
-- When both variables are present, `POST /api/ocr` uses Azure Layout and returns detected lines, words, and table cells. Otherwise it falls back to Tesseract.
-- Azure F0 accepts files up to 4 MB. The frontend upload limit is therefore 4 MB per image.
-- Create the Azure resource using the Free (F0) pricing tier only. Do not switch to Standard (S0) without explicit approval.
-- Azure supports Arabic in its handwritten Layout language list, but handwriting recognition is not guaranteed. Every extracted mark still requires teacher review.
