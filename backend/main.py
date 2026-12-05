@@ -17,7 +17,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pytesseract import Output
 from starlette.concurrency import run_in_threadpool
 
-APP_VERSION = "0.6.1"
+APP_VERSION = "0.6.2"
 OCRSPACE_MAX_BYTES = 950 * 1024
 AZURE_API_VERSION = "2024-11-30"
 AZURE_MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -272,7 +272,7 @@ def recognize_with_ocrspace(raw: bytes, filename: str, index: int):
     fields = {
         "OCREngine": "3",
         "language": "auto",
-        "isOverlayRequired": "true",
+        "isOverlayRequired": "false",
         "isTable": "true",
         "scale": "true",
     }
