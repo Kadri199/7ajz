@@ -331,12 +331,27 @@ function subjectMarkColumns(sheet){
   return cols;
 }
 function arabicDigits(value){
-  return String(value??"").replace(/[٠-٩]/g,d=>String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/[٫،]/g,".");
+  return String(value??"")
+    .replace(/[٠-٩]/g,d=>String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+    .replace(/[٫،]/g,".")
+    .replace(/[٬]/g,"")
+    .trim();
+}
+function parseCellMark(value){
+  // OCR may split a handwritten numeral with whitespace; normalize within
+  // each cell only so values are never merged across criterion columns.
+  let text=arabicDigits(value).replace(/\\s+/g,"");
+  if(!text)return null;
+  text=text.replace(/^[=:؛;]+|[=:؛;]+$/g,"");
+  if(!/^[+-]?\\d+(?:\\.\\d+)?$/.test(text))return null;
+  const number=Number(text);
+  return Number.isFinite(number)&&number>=0&&number<=20?String(number):null;
 }
 function extractRowValues(row){
   const cells=[...(row.cells||[])].sort((a,b)=>a.column_index-b.column_index);
-  const names=cells.map(c=>String(c.text||"").trim()).filter(t=>t && !/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(t) && !/^[\d٠-٩.,٫]+$/.test(t));
-  const marks=cells.map(c=>arabicDigits(c.text)).filter(t=>t && /^[+-]?\d+(?:\.\d+)?$/.test(t) && Number(t)>=0 && Number(t)<=20).reverse();
+  const names=cells.map(c=>String(c.text||"").trim())
+    .filter(t=>t&&!/^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}$/.test(t)&&!/^[\\d٠-٩.,٫٬\\s]+$/.test(t));
+  const marks=cells.map(c=>parseCellMark(c.text)).filter(v=>v!==null).reverse();
   return {nameText:names.join(" ").trim(),marks};
 }
 function buildExcelReview(data){
