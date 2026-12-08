@@ -810,6 +810,49 @@ def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
         else:
             matrix[ri][ci].append(word)
 
+    # OCR.space's ParsedText often contains a complete Markdown table even
+    # when TextOverlay has no word boxes. In that case the geometry map above
+    # is blank (the UI displays dashes) despite the OCR text containing marks.
+    # Fall back to the provider's explicit table rows, preserving their order.
+    if not words or not any(parts for row in matrix for parts in row):
+        markdown_rows = []
+        for raw_line in str(result.get("parsed_text") or "").splitlines():
+            line = raw_line.strip()
+            if "|" not in line:
+                continue
+            parts = [part.strip() for part in line.strip("|").split("|")]
+            if len(parts) < 2:
+                continue
+            if all(re.fullmatch(r":?-{2,}:?", part.replace(" ", "")) for part in parts):
+                continue
+            markdown_rows.append(parts)
+        if markdown_rows:
+            table_col_count = max(len(row) for row in markdown_rows)
+            table_rows = []
+            for ri, values in enumerate(markdown_rows):
+                cells = [{"column_index": ci, "left": ci / table_col_count,
+                          "right": (ci + 1) / table_col_count,
+                          "text": values[ci] if ci < len(values) else "",
+                          "confidence": None, "parts": []}
+                         for ci in range(table_col_count)]
+                table_rows.append({"row_index": ri, "cells": cells,
+                                   "status": "succeeded" if any(c["text"] for c in cells) else "needs_review"})
+            result["cell_map"] = {
+                "rows": table_rows, "row_count": len(table_rows),
+                "column_count": table_col_count,
+                "source": "OCR.space ParsedText Markdown table fallback (row/column order)",
+                "position_method": "provider-table-structure-fallback",
+                "reading_direction": "rtl",
+                "error": "اعتمدنا ترتيب جدول OCR المستخرج لأن إحداثيات الكلمات غير متاحة؛ راجع العلامات قبل التصدير.",
+            }
+            result["row_count"] = len(table_rows)
+            result["row_reports"] = [{"row_index": ri, "status": row["status"],
+                                      "word_count": sum(bool(c["text"]) for c in row["cells"]),
+                                      "error": None if row["status"] == "succeeded" else "صف فارغ"}
+                                     for ri, row in enumerate(table_rows)]
+            result["sparse_lines"] = lines
+            result["ocrspace_status"] = "succeeded" if table_rows else "needs_review"
+
     rows, reports = [], []
     for ri, row in enumerate(matrix):
         cells, count = [], 0
