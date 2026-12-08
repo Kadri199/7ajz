@@ -779,203 +779,69 @@ async def diagnose_test_images():
 
 
 def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
-    """Crop the detected table into separate horizontal rows and OCR each row independently.
-
-    Cell assignment uses the original table's vertical geometry and OCR word boxes.
-    It never uses Markdown/text order to guess a cell location.
-    """
+    """Use one OCR.space request per sheet, then map returned word boxes to cells."""
     grid = inspect_grid(raw)
-    horizontal = _merge_nearby_grid_lines(
-        infer_table_rows(grid.get("horizontal_lines", [])), 0.006
-    )
+    horizontal = _merge_nearby_grid_lines(infer_table_rows(grid.get("horizontal_lines", [])), 0.006)
     vertical = _merge_nearby_grid_lines(grid.get("vertical_lines", []), 0.008)
-    row_count = len(horizontal) - 1
-    col_count = len(vertical) - 1
+    row_count, col_count = len(horizontal) - 1, len(vertical) - 1
     if row_count < 2 or row_count > 60:
-        raise ValueError(
-            f"تعذر تحديد صفوف الجدول بثقة (عدد الحدود: {len(horizontal)}). "
-            "لم نقرأ الصورة كاملة حتى لا تختلط علامات التلاميذ."
-        )
+        raise ValueError(f"تعذر تحديد صفوف الجدول بثقة (عدد الحدود: {len(horizontal)}). لم نوزع أي علامة.")
     if col_count < 2 or col_count > 20:
-        raise ValueError(
-            f"تعذر تحديد أعمدة الجدول بثقة (عدد الأعمدة: {col_count}). "
-            "لم نوزع أي علامة."
-        )
+        raise ValueError(f"تعذر تحديد أعمدة الجدول بثقة (عدد الأعمدة: {col_count}). لم نوزع أي علامة.")
 
-    try:
-        with Image.open(io.BytesIO(raw)) as opened:
-            image = ImageOps.exif_transpose(opened)
-            image.load()
-            image = image.convert("RGB")
-            full_width, full_height = image.size
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
-        raise ValueError("تعذر فتح الصورة لتقسيمها إلى صفوف.")
+    # Previously the backend sent a separate OCR request for every row.
+    # A full-sheet request prevents free-tier request/rate quota exhaustion.
+    result = recognize_with_ocrspace(raw, filename or f"image-{index}", index)
+    words, lines = result.get("words") or [], result.get("lines") or []
+    with Image.open(io.BytesIO(raw)) as opened:
+        image = ImageOps.exif_transpose(opened)
+        image.load()
+        width, height = image.size
 
-    all_words = []
-    all_lines = []
-    row_reports = []
-    parsed_rows = []
-    for row_index in range(row_count):
-        top = max(0, round(horizontal[row_index] * full_height) + 2)
-        bottom = min(full_height, round(horizontal[row_index + 1] * full_height) - 2)
-        if bottom - top < 12:
-            row_reports.append({
-                "row_index": row_index, "status": "skipped",
-                "error": "ارتفاع الصف صغير أو حدوده غير واضحة."
+    matrix = [[[] for _ in range(col_count)] for _ in range(row_count)]
+    unmapped = 0
+    for word in words:
+        cx = (float(word.get("left", 0)) + float(word.get("width", 0)) / 2) / max(width, 1)
+        cy = (float(word.get("top", 0)) + float(word.get("height", 0)) / 2) / max(height, 1)
+        ri = next((r for r in range(row_count) if horizontal[r] <= cy <= horizontal[r + 1]), None)
+        ci = next((c for c in range(col_count) if vertical[c] <= cx <= vertical[c + 1]), None)
+        if ri is None or ci is None:
+            unmapped += 1
+        else:
+            matrix[ri][ci].append(word)
+
+    rows, reports = [], []
+    for ri, row in enumerate(matrix):
+        cells, count = [], 0
+        for ci, parts in enumerate(row):
+            parts.sort(key=lambda p: (float(p.get("top", 0)), -float(p.get("left", 0))))
+            count += len(parts)
+            cells.append({
+                "column_index": ci, "left": vertical[ci], "right": vertical[ci + 1],
+                "text": " ".join(str(p.get("text", "")).strip() for p in parts if str(p.get("text", "")).strip()),
+                "confidence": None, "parts": parts,
             })
-            continue
-        crop = image.crop((0, top, full_width, bottom))
-        output = io.BytesIO()
-        crop.save(output, format="JPEG", quality=92, optimize=True)
-        row_bytes = output.getvalue()
-        if len(row_bytes) > MAX_FILE_BYTES:
-            crop.thumbnail((1800, 500), Image.Resampling.LANCZOS)
-            output = io.BytesIO()
-            crop.save(output, format="JPEG", quality=86, optimize=True)
-            row_bytes = output.getvalue()
+        status = "succeeded" if count else "needs_review"
+        reports.append({"row_index": ri, "status": status, "word_count": count,
+                        "error": None if count else "لم تُحدد كلمات داخل هذا الصف؛ راجع العلامات يدوياً."})
+        rows.append({"row_index": ri, "top": horizontal[ri], "bottom": horizontal[ri + 1],
+                     "cells": cells, "status": status})
 
-        try:
-            row_result = recognize_with_ocrspace(
-                row_bytes, f"{filename or 'image'}-row-{row_index + 1}", index
-            )
-            row_words = row_result.get("words") or []
-            row_lines = row_result.get("lines") or []
-            heights = sorted(
-                float(word.get("height", 0)) for word in row_words
-                if float(word.get("height", 0)) > 0
-            )
-            tiny_boxes = []
-            if len(heights) >= 3:
-                median_height = heights[len(heights) // 2]
-                min_word_height = max(7.0, median_height * 0.30)
-                tiny_boxes = [
-                    word for word in row_words
-                    if 0 < float(word.get("height", 0)) < min_word_height
-                ]
-                if tiny_boxes:
-                    row_words = [word for word in row_words if word not in tiny_boxes]
-            for word in row_words:
-                adjusted = dict(word)
-                adjusted["top"] = float(adjusted.get("top", 0)) + top
-                # Preserve the source crop row explicitly. These words were OCR'd
-                # from this exact horizontal strip, so do not re-guess their row
-                # later from global y-coordinates and detected grid boundaries.
-                adjusted["_row_index"] = row_index
-                all_words.append(adjusted)
-            for line in row_lines:
-                adjusted = dict(line)
-                adjusted["top"] = float(adjusted.get("top", 0)) + top
-                all_lines.append(adjusted)
-            row_text = str(row_result.get("parsed_text") or "")
-            parsed_rows.append(row_text)
-            row_reports.append({
-                "row_index": row_index,
-                "status": "succeeded" if row_words and not tiny_boxes else "needs_review",
-                "word_count": len(row_words),
-                "parsed_text_length": len(row_text),
-                "parsed_text_preview": row_text[:180],
-                "overlay_word_count": len(row_result.get("words") or []),
-                "line_count": len(row_lines),
-                "error": (
-                    "اكتُشفت أجزاء OCR صغيرة جداً قرب حدود الصف؛ عُزلت وتحتاج الخلايا إلى مراجعة يدوية."
-                    if tiny_boxes else (
-                        None if row_words else
-                        "لم تُرجع خدمة OCR إحداثيات كلمات لهذا الصف؛ تُركت خلاياه فارغة للمراجعة."
-                    )
-                )
-            })
-        except Exception as exc:
-            logger.warning("Row OCR failed for image %s row %s: %s", index, row_index + 1, exc)
-            row_reports.append({
-                "row_index": row_index, "status": "needs_review",
-                "error": f"تعذرت قراءة هذا الصف: {str(exc)[:180]}"
-            })
-
-    # Build one fixed-width row for every detected row. The column index is
-    # always left-to-right geometrically; the Arabic UI reverses it for display.
-    cell_rows = []
-    for row_index in range(row_count):
-        top_ratio, bottom_ratio = horizontal[row_index], horizontal[row_index + 1]
-        # Each OCR word carries the exact row crop it came from. Using this
-        # stable row identity avoids dropping later pupils when detected
-        # horizontal rules are slightly offset from the OCR crop boundaries.
-        row_words = [
-            word for word in all_words
-            if word.get("_row_index") == row_index
-        ]
-        cells = [[] for _ in range(col_count)]
-        for word in row_words:
-            center_x = (
-                float(word.get("left", 0)) + float(word.get("width", 0)) / 2
-            ) / max(full_width, 1)
-            col_index = next(
-                (ci for ci in range(col_count)
-                 if vertical[ci] <= center_x <= vertical[ci + 1]),
-                None
-            )
-            if col_index is not None:
-                cells[col_index].append(word)
-
-        cell_items = []
-        for col_index, parts in enumerate(cells):
-            parts.sort(key=lambda item: (
-                float(item.get("top", 0)), -float(item.get("left", 0))
-            ))
-            text_value = " ".join(str(item.get("text", "")).strip()
-                                  for item in parts if str(item.get("text", "")).strip())
-            cell_items.append({
-                "column_index": col_index,
-                "left": vertical[col_index],
-                "right": vertical[col_index + 1],
-                "text": text_value,
-                "confidence": None,
-                "parts": parts,
-            })
-        cell_rows.append({
-            "row_index": row_index,
-            "top": top_ratio,
-            "bottom": bottom_ratio,
-            "cells": cell_items,
-            "status": row_reports[row_index].get("status", "needs_review"),
-        })
-
-    return {
-        "image": filename or f"image-{index}",
-        "image_width": full_width,
-        "image_height": full_height,
-        "words": all_words,
-        "lines": all_lines,
-        "sparse_lines": all_lines,
-        "line_count": len(all_lines),
-        "word_count": len(all_words),
-        "parsed_text": "\n".join(parsed_rows),
-        "grid": {
-            **grid,
-            "horizontal_lines": horizontal,
-            "vertical_lines": vertical,
-            "width": full_width,
-            "height": full_height,
-        },
-        "cell_map": {
-            "rows": cell_rows,
-            "row_count": row_count,
-            "column_count": col_count,
-            "source": "OCR.space row-by-row + original vertical cell boundaries",
-            "position_method": "independent-row-ocr-and-original-cell-geometry",
-            "reading_direction": "rtl",
-            "row_reports": row_reports,
-            "error": (
-                "تمت قراءة الصفوف بشكل مستقل. الخلايا التي لا تحتوي على نص أو التي فشلت قراءتها "
-                "تحتاج إلى مراجعة يدوية؛ لم نستخدم ترتيب النص لتخمين مواقع العلامات."
-            ),
-        },
-        "rowwise": True,
-        "row_count": row_count,
-        "row_reports": row_reports,
-        "engine": "OCR.space Engine 3 (row-by-row)",
-        "ocrspace_status": "succeeded" if all_words else "needs_review",
-    }
-
+    result.update({
+        "image_width": width, "image_height": height, "sparse_lines": lines,
+        "grid": {**grid, "horizontal_lines": horizontal, "vertical_lines": vertical,
+                 "width": width, "height": height},
+        "cell_map": {"rows": rows, "row_count": row_count, "column_count": col_count,
+                     "source": "single full-sheet OCR request + original grid geometry",
+                     "position_method": "full-sheet-word-coordinates-and-cell-geometry",
+                     "reading_direction": "rtl", "row_reports": reports,
+                     "unmapped_word_count": unmapped,
+                     "error": "قراءة بطلب OCR واحد وربط هندسي بالخلايا؛ لا يتم تخمين العلامات."},
+        "rowwise": False, "row_count": row_count, "row_reports": reports,
+        "engine": "OCR.space Engine 3 (full-sheet spatial mapping)",
+        "ocrspace_status": "succeeded" if words else "needs_review",
+    })
+    return result
 
 
 
