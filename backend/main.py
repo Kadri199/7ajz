@@ -619,23 +619,37 @@ TEST_IMAGES = [
 
 
 def infer_table_rows(horizontal_lines):
-    """Keep the longest near-uniform run of row rules, excluding title/text rules."""
+    """Find a uniform run of printed table rules while ignoring text baselines.
+
+    A short dark text stroke can be detected as a horizontal rule.  Do not let
+    such an off-pitch candidate become the new anchor: doing so can hide the
+    real top border and silently remove the first pupil row from the grid.
+    """
     values = sorted(set(float(v) for v in horizontal_lines))
     if len(values) < 4:
         return values
-    gaps = sorted(b - a for a, b in zip(values, values[1:]) if 0.025 <= b - a <= 0.09)
+    gaps = sorted(
+        b - a for a, b in zip(values, values[1:])
+        if 0.025 <= b - a <= 0.09
+    )
     if not gaps:
         return values
     step = gaps[len(gaps) // 2]
+    tolerance = max(0.004, step * 0.18)
     best = []
     for start in range(len(values)):
         chain = [values[start]]
         for value in values[start + 1:]:
             gap = value - chain[-1]
-            if 0.025 <= gap <= 0.09 and abs(gap - step) <= max(0.008, step * 0.22):
+            if abs(gap - step) <= tolerance:
                 chain.append(value)
             elif gap > step * 1.65:
+                # A missing printed rule breaks this candidate run.  Try
+                # another start rather than inventing a boundary.
                 break
+            # Ignore short text strokes and off-pitch detections without
+            # advancing the anchor; the next real rule is measured from the
+            # last accepted table boundary.
         if len(chain) > len(best):
             best = chain
     return best if len(best) >= 4 else values
