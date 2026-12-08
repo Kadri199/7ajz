@@ -814,6 +814,8 @@ def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
     # when TextOverlay has no word boxes. In that case the geometry map above
     # is blank (the UI displays dashes) despite the OCR text containing marks.
     # Fall back to the provider's explicit table rows, preserving their order.
+    fallback_cell_map = None
+    fallback_row_reports = None
     if not words or not any(parts for row in matrix for parts in row):
         markdown_rows = []
         for raw_line in str(result.get("parsed_text") or "").splitlines():
@@ -837,7 +839,7 @@ def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
                          for ci in range(table_col_count)]
                 table_rows.append({"row_index": ri, "cells": cells,
                                    "status": "succeeded" if any(c["text"] for c in cells) else "needs_review"})
-            result["cell_map"] = {
+            fallback_cell_map = {
                 "rows": table_rows, "row_count": len(table_rows),
                 "column_count": table_col_count,
                 "source": "OCR.space ParsedText Markdown table fallback (row/column order)",
@@ -845,13 +847,10 @@ def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
                 "reading_direction": "rtl",
                 "error": "اعتمدنا ترتيب جدول OCR المستخرج لأن إحداثيات الكلمات غير متاحة؛ راجع العلامات قبل التصدير.",
             }
-            result["row_count"] = len(table_rows)
-            result["row_reports"] = [{"row_index": ri, "status": row["status"],
-                                      "word_count": sum(bool(c["text"]) for c in row["cells"]),
-                                      "error": None if row["status"] == "succeeded" else "صف فارغ"}
-                                     for ri, row in enumerate(table_rows)]
-            result["sparse_lines"] = lines
-            result["ocrspace_status"] = "succeeded" if table_rows else "needs_review"
+            fallback_row_reports = [{"row_index": ri, "status": row["status"],
+                                     "word_count": sum(bool(c["text"]) for c in row["cells"]),
+                                     "error": None if row["status"] == "succeeded" else "صف فارغ"}
+                                    for ri, row in enumerate(table_rows)]
 
     rows, reports = [], []
     for ri, row in enumerate(matrix):
@@ -874,13 +873,16 @@ def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
         "image_width": width, "image_height": height, "sparse_lines": lines,
         "grid": {**grid, "horizontal_lines": horizontal, "vertical_lines": vertical,
                  "width": width, "height": height},
-        "cell_map": {"rows": rows, "row_count": row_count, "column_count": col_count,
-                     "source": "single full-sheet OCR request + original grid geometry",
-                     "position_method": "full-sheet-word-coordinates-and-cell-geometry",
-                     "reading_direction": "rtl", "row_reports": reports,
-                     "unmapped_word_count": unmapped,
-                     "error": "قراءة بطلب OCR واحد وربط هندسي بالخلايا؛ لا يتم تخمين العلامات."},
-        "rowwise": False, "row_count": row_count, "row_reports": reports,
+        "cell_map": (fallback_cell_map if fallback_cell_map is not None else
+                      {"rows": rows, "row_count": row_count, "column_count": col_count,
+                       "source": "single full-sheet OCR request + original grid geometry",
+                       "position_method": "full-sheet-word-coordinates-and-cell-geometry",
+                       "reading_direction": "rtl", "row_reports": reports,
+                       "unmapped_word_count": unmapped,
+                       "error": "قراءة بطلب OCR واحد وربط هندسي بالخلايا؛ لا يتم تخمين العلامات."}),
+        "rowwise": False,
+        "row_count": (fallback_cell_map["row_count"] if fallback_cell_map is not None else row_count),
+        "row_reports": (fallback_row_reports if fallback_row_reports is not None else reports),
         "engine": "OCR.space Engine 3 (full-sheet spatial mapping)",
         "ocrspace_status": "succeeded" if words else "needs_review",
     })
