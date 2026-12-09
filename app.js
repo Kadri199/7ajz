@@ -318,7 +318,7 @@ function sheetStudentRecords(sheet){
   return out;
 }
 function isTotalHeading(value){
-  return /المجموع(?:\\s*(?:العام|الكلي|النهائي))?|\\btotal\\b|\\bsum\\b/i.test(String(value??"").replace(/\\s+/g," ").trim());
+  return /المجموع(?:\s*(?:العام|الكلي|النهائي))?|\btotal\b|\bsum\b/i.test(String(value??"").replace(/\s+/g," ").trim());
 }
 function subjectTotalColumn(sheet){
   const range=XLSX.utils.decode_range(sheet["!ref"]||"A1:A1");
@@ -337,7 +337,7 @@ function subjectMarkColumns(sheet){
     if(h==null)continue;
     const text=String(h);
     if(/ملاحظ|obs/i.test(text)||isTotalHeading(text))continue;
-    if(/\\/\\s*10|\\/\\s*20/.test(text) || (code!=null && /^\\d+$/.test(String(code))))cols.push(c);
+    if(/\/\s*10|\/\s*20/.test(text) || (code!=null && /^\d+$/.test(String(code))))cols.push(c);
   }
   return cols;
 }
@@ -349,12 +349,11 @@ function arabicDigits(value){
     .trim();
 }
 function parseCellMark(value){
-  // OCR may split a handwritten numeral with whitespace; normalize within
-  // each cell only so values are never merged across criterion columns.
-  let text=arabicDigits(value).replace(/\\s+/g,"");
+  // Keep numeric values above 20 so the separate total column is not discarded.
+  let text=arabicDigits(value).replace(/\s+/g,"");
   if(!text)return null;
   text=text.replace(/^[=:؛;]+|[=:؛;]+$/g,"");
-  if(!/^[+-]?\\d+(?:\\.\\d+)?$/.test(text))return null;
+  if(!/^[+-]?\d+(?:\.\d+)?$/.test(text))return null;
   const number=Number(text);
   return Number.isFinite(number)&&number>=0&&number<=9999?String(number):null;
 }
@@ -369,7 +368,7 @@ function extractRowValues(row,totalColumnIndex){
   const totalCell=totalColumnIndex==null?null:cells.find(c=>Number(c.column_index)===totalColumnIndex);
   const total=parseCellMark(totalCell?.text);
   const names=cells.map(c=>String(c.text||"").trim())
-    .filter(t=>t&&!/^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}$/.test(t)&&!/^[\\d٠-٩.,٫٬\\s]+$/.test(t));
+    .filter(t=>t&&!/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(t)&&!/^[\d٠-٩.,٫٬\s]+$/.test(t));
   const marks=cells.filter(c=>totalColumnIndex==null||Number(c.column_index)!==totalColumnIndex)
     .map(c=>parseCellMark(c.text)).filter(v=>v!==null).reverse();
   return {nameText:names.join(" ").trim(),marks,total};
