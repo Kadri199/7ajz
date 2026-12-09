@@ -363,15 +363,25 @@ function imageTotalColumnIndex(rows){
   const match=(header.cells||[]).find(cell=>isTotalHeading(cell.text));
   return match?Number(match.column_index):null;
 }
-function extractRowValues(row,totalColumnIndex){
+function extractRowValues(row,totalColumnIndex,expectedMarkCount){
   const cells=[...(row.cells||[])].sort((a,b)=>a.column_index-b.column_index);
-  const totalCell=totalColumnIndex==null?null:cells.find(c=>Number(c.column_index)===totalColumnIndex);
+  let resolvedTotalColumn=totalColumnIndex;
+  // If OCR missed the printed "المجموع" heading, a single extra value above
+  // 20 is a safe total candidate only when the row has exactly one extra number.
+  if(resolvedTotalColumn==null&&Number.isInteger(expectedMarkCount)){
+    const numeric=cells.map(c=>({cell:c,value:parseCellMark(c.text)})).filter(x=>x.value!==null);
+    const oversized=numeric.filter(x=>Number(x.value)>20);
+    if(numeric.length===expectedMarkCount+1&&oversized.length===1){
+      resolvedTotalColumn=Number(oversized[0].cell.column_index);
+    }
+  }
+  const totalCell=resolvedTotalColumn==null?null:cells.find(c=>Number(c.column_index)===resolvedTotalColumn);
   const total=parseCellMark(totalCell?.text);
   const names=cells.map(c=>String(c.text||"").trim())
     .filter(t=>t&&!/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(t)&&!/^[\d٠-٩.,٫٬\s]+$/.test(t));
-  const marks=cells.filter(c=>totalColumnIndex==null||Number(c.column_index)!==totalColumnIndex)
+  const marks=cells.filter(c=>resolvedTotalColumn==null||Number(c.column_index)!==resolvedTotalColumn)
     .map(c=>parseCellMark(c.text)).filter(v=>v!==null).reverse();
-  return {nameText:names.join(" ").trim(),marks,total};
+  return {nameText:names.join(" ").trim(),marks,total,inferredTotal:totalColumnIndex==null&&resolvedTotalColumn!=null};
 }
 function buildExcelReview(data){
   const host=document.getElementById("excelReview");
@@ -404,7 +414,7 @@ function buildExcelReview(data){
       alignmentErrors.push(result.subject+": الصورة فيها "+pupilRows.length+" صفوف بعد العنوان، وExcel فيه "+students.length+" تلميذاً.");
     }
     pupilRows.forEach((row,rowOffset)=>{
-      const extracted=extractRowValues(row,photoTotalCol);
+      const extracted=extractRowValues(row,photoTotalCol,markCols.length);
       const student=students[rowOffset]||null;
       const tr=document.createElement("tr");
       const subjectTd=document.createElement("td");subjectTd.textContent=result.subject;tr.append(subjectTd);
@@ -429,7 +439,7 @@ function buildExcelReview(data){
       const totalInput=document.createElement("input");totalInput.type="text";totalInput.inputMode="decimal";totalInput.placeholder="المجموع";totalInput.className="review-mark review-total-input";
       totalInput.value=extracted.total??"";totalInput.setAttribute("aria-label","المجموع");
       totalTd.append(totalInput);
-      if(photoTotalCol==null){
+      if(photoTotalCol==null&&extracted.total==null){
         const totalHint=document.createElement("small");totalHint.className="review-warning";totalHint.textContent="لم يُتعرف على عنوان المجموع في الصورة";
         totalTd.append(totalHint);
       }
