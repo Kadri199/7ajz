@@ -317,6 +317,17 @@ function sheetStudentRecords(sheet){
   }
   return out;
 }
+function isTotalHeading(value){
+  return /المجموع(?:\\s*(?:العام|الكلي|النهائي))?|\\btotal\\b|\\bsum\\b/i.test(String(value??"").replace(/\\s+/g," ").trim());
+}
+function subjectTotalColumn(sheet){
+  const range=XLSX.utils.decode_range(sheet["!ref"]||"A1:A1");
+  for(let c=4;c<=range.e.c;c++){
+    const heading=sheet[XLSX.utils.encode_cell({r:7,c})]?.v;
+    if(isTotalHeading(heading))return c;
+  }
+  return null;
+}
 function subjectMarkColumns(sheet){
   const range=XLSX.utils.decode_range(sheet["!ref"]||"A1:A1");
   const cols=[];
@@ -325,8 +336,8 @@ function subjectMarkColumns(sheet){
     const code=sheet[XLSX.utils.encode_cell({r:6,c})]?.v;
     if(h==null)continue;
     const text=String(h);
-    if(/ملاحظ|obs/i.test(text))continue;
-    if(/\/\s*10|\/\s*20/.test(text) || (code!=null && /^\d+$/.test(String(code))))cols.push(c);
+    if(/ملاحظ|obs/i.test(text)||isTotalHeading(text))continue;
+    if(/\\/\\s*10|\\/\\s*20/.test(text) || (code!=null && /^\\d+$/.test(String(code))))cols.push(c);
   }
   return cols;
 }
@@ -345,14 +356,23 @@ function parseCellMark(value){
   text=text.replace(/^[=:؛;]+|[=:؛;]+$/g,"");
   if(!/^[+-]?\\d+(?:\\.\\d+)?$/.test(text))return null;
   const number=Number(text);
-  return Number.isFinite(number)&&number>=0&&number<=20?String(number):null;
+  return Number.isFinite(number)&&number>=0&&number<=9999?String(number):null;
 }
-function extractRowValues(row){
+function imageTotalColumnIndex(rows){
+  const header=rows?.[0];
+  if(!header)return null;
+  const match=(header.cells||[]).find(cell=>isTotalHeading(cell.text));
+  return match?Number(match.column_index):null;
+}
+function extractRowValues(row,totalColumnIndex){
   const cells=[...(row.cells||[])].sort((a,b)=>a.column_index-b.column_index);
+  const totalCell=totalColumnIndex==null?null:cells.find(c=>Number(c.column_index)===totalColumnIndex);
+  const total=parseCellMark(totalCell?.text);
   const names=cells.map(c=>String(c.text||"").trim())
     .filter(t=>t&&!/^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}$/.test(t)&&!/^[\\d٠-٩.,٫٬\\s]+$/.test(t));
-  const marks=cells.map(c=>parseCellMark(c.text)).filter(v=>v!==null).reverse();
-  return {nameText:names.join(" ").trim(),marks};
+  const marks=cells.filter(c=>totalColumnIndex==null||Number(c.column_index)!==totalColumnIndex)
+    .map(c=>parseCellMark(c.text)).filter(v=>v!==null).reverse();
+  return {nameText:names.join(" ").trim(),marks,total};
 }
 function buildExcelReview(data){
   const host=document.getElementById("excelReview");
@@ -367,7 +387,7 @@ function buildExcelReview(data){
   const tableWrap=document.createElement("div");tableWrap.className="cell-map-scroll";
   const table=document.createElement("table");table.className="cell-map-table review-table";
   const head=document.createElement("tr");
-  ["المادة","صف الصورة","صف Excel / التلميذ","العلامات المقروءة","الحالة"].forEach(t=>{const th=document.createElement("th");th.textContent=t;head.append(th);});
+  ["المادة","صف الصورة","صف Excel / التلميذ","العلامات المقروءة","المجموع","الحالة"].forEach(t=>{const th=document.createElement("th");th.textContent=t;head.append(th);});
   table.append(head);
   const jobs=[];
   let alignmentErrors=[];
@@ -375,7 +395,9 @@ function buildExcelReview(data){
     const sheet=loadedWorkbook.Sheets[result.subject];
     if(!sheet)return;
     const students=sheetStudentRecords(sheet), markCols=subjectMarkColumns(sheet);
+    const excelTotalCol=subjectTotalColumn(sheet);
     const allRows=result.cell_map?.rows||[];
+    const photoTotalCol=imageTotalColumnIndex(allRows);
     // Row 1 is the table header. Keep every following physical row in place:
     // an empty/failed OCR row must never cause later marks to shift upward.
     const pupilRows=allRows.slice(1);
@@ -383,7 +405,7 @@ function buildExcelReview(data){
       alignmentErrors.push(result.subject+": الصورة فيها "+pupilRows.length+" صفوف بعد العنوان، وExcel فيه "+students.length+" تلميذاً.");
     }
     pupilRows.forEach((row,rowOffset)=>{
-      const extracted=extractRowValues(row);
+      const extracted=extractRowValues(row,photoTotalCol);
       const student=students[rowOffset]||null;
       const tr=document.createElement("tr");
       const subjectTd=document.createElement("td");subjectTd.textContent=result.subject;tr.append(subjectTd);
@@ -404,11 +426,24 @@ function buildExcelReview(data){
         marksTd.append(mismatch);
       }
       tr.append(marksTd);
+      const totalTd=document.createElement("td");totalTd.className="review-total";
+      const totalInput=document.createElement("input");totalInput.type="text";totalInput.inputMode="decimal";totalInput.placeholder="المجموع";totalInput.className="review-mark review-total-input";
+      totalInput.value=extracted.total??"";totalInput.setAttribute("aria-label","المجموع");
+      totalTd.append(totalInput);
+      if(photoTotalCol==null){
+        const totalHint=document.createElement("small");totalHint.className="review-warning";totalHint.textContent="لم يُتعرف على عنوان المجموع في الصورة";
+        totalTd.append(totalHint);
+      }
+      if(excelTotalCol==null){
+        const excelTotalHint=document.createElement("small");excelTotalHint.className="review-warning";excelTotalHint.textContent="لا يوجد عمود مجموع محدد في Excel";
+        totalTd.append(excelTotalHint);
+      }
+      tr.append(totalTd);
       const status=document.createElement("td");status.className="review-status";
       status.textContent=student?(extracted.marks.length===markCols.length?"مرتبط بموضع الصف — راجع العلامات":"صف ثابت؛ توجد خانات تحتاج إلى مراجعة"):"لا يمكن التصدير قبل تصحيح عدد الصفوف.";
       if(!student||extracted.marks.length!==markCols.length)status.classList.add("review-warning");
       table.append(tr);
-      jobs.push({subject:result.subject,rowNumber:student?.row||null,markInputs,expectedMarks:markCols.length});
+      jobs.push({subject:result.subject,rowNumber:student?.row||null,markInputs,totalInput,hasTotalColumn:excelTotalCol!=null,expectedMarks:markCols.length});
     });
   });
   tableWrap.append(table);
@@ -435,7 +470,13 @@ function buildExcelReview(data){
         return Number(value);
       });
       if(marks.some(v=>Number.isNaN(v))){resultMsg.textContent="راجع العلامات: أدخل أرقاماً من 0 إلى 20 أو اترك الخانة فارغة.";return;}
-      if(marks.some(v=>v!==null))updates.push({subject:job.subject,row_number:job.rowNumber,marks});
+      const totalText=job.totalInput?.value.trim()??"";
+      let total=null;
+      if(totalText){
+        if(!/^\\d+(?:\\.\\d+)?$/.test(totalText)||Number(totalText)>9999){resultMsg.textContent="تحقق من قيمة المجموع: أدخل عدداً من 0 إلى 9999.";return;}
+        if(job.hasTotalColumn)total=Number(totalText);
+      }
+      if(marks.some(v=>v!==null)||total!==null)updates.push({subject:job.subject,row_number:job.rowNumber,marks,total});
     }
     if(!updates.length){resultMsg.textContent="لا توجد علامات لإدراجها. أدخل العلامات أو صحّح القراءة أولاً.";return;}
     exportBtn.disabled=true;exportBtn.textContent="جارٍ إنشاء نسخة Excel…";
