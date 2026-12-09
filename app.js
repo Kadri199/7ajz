@@ -236,7 +236,8 @@ function showOcrResults(data){
       " — تقارير الصفوف: "+(Array.isArray(result.row_reports)?result.row_reports.length:"غير موجودة")+
       " — عدد الكلمات: "+(result.word_count??"غير متاح")+
       " — عدد الأسطر: "+(result.line_count??"غير متاح")+
-      " — حالة OCR: "+(result.ocrspace_status||result.status||"غير متاحة");
+      " — حالة OCR: "+(result.ocrspace_status||result.status||"غير متاحة")+
+      (result.fallback_reason?" — سبب التحويل إلى القراءة المحلية: "+result.fallback_reason:"");
     diag.append(diagStatus);
     if(Array.isArray(result.row_reports)&&result.row_reports.length){
       result.row_reports.forEach(report=>{
@@ -482,7 +483,7 @@ function buildExcelReview(data){
       const totalText=job.totalInput?.value.trim()??"";
       let total=null;
       if(totalText){
-        if(!/^\\d+(?:\\.\\d+)?$/.test(totalText)||Number(totalText)>9999){resultMsg.textContent="تحقق من قيمة المجموع: أدخل عدداً من 0 إلى 9999.";return;}
+        if(!/^\d+(?:\.\d+)?$/.test(totalText)||Number(totalText)>9999){resultMsg.textContent="تحقق من قيمة المجموع: أدخل عدداً من 0 إلى 9999.";return;}
         if(job.hasTotalColumn)total=Number(totalText);
       }
       if(marks.some(v=>v!==null)||total!==null)updates.push({subject:job.subject,row_number:job.rowNumber,marks,total});
