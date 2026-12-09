@@ -992,7 +992,7 @@ async def fill_workbook(
                 code = ws.cell(7, col).value
                 if "ملاحظ" in normalized_heading or "obs" in normalized_heading:
                     continue
-                if re.search(r"المجموع(?:\\s*(?:العام|الكلي|النهائي))?|\\btotal\\b|\\bsum\\b", normalized_heading):
+                if re.search(r"المجموع(?:\s*(?:العام|الكلي|النهائي))?|\btotal\b|\bsum\b", normalized_heading):
                     total_col = col
                     continue
                 if "/10" in normalized_heading or "/20" in normalized_heading or (code is not None and str(code).isdigit()):
