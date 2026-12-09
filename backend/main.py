@@ -988,7 +988,7 @@ async def fill_workbook(
             total_col = None
             for col in range(5, ws.max_column + 1):
                 heading = str(ws.cell(8, col).value or "").strip()
-                normalized_heading = re.sub(r"\\s+", " ", heading).lower()
+                normalized_heading = re.sub(r"\s+", " ", heading).lower()
                 code = ws.cell(7, col).value
                 if "ملاحظ" in normalized_heading or "obs" in normalized_heading:
                     continue
