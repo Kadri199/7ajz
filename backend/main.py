@@ -890,6 +890,55 @@ def recognize_with_ocrspace_rowwise(raw: bytes, filename: str, index: int):
 
 
 
+def recognize_with_ocrspace_or_local(raw: bytes, filename: str, index: int):
+    """Prefer OCR.space, but fall back to the installed local Arabic Tesseract OCR on quota/network failures."""
+    try:
+        return recognize_with_ocrspace_rowwise(raw, filename, index)
+    except Exception as exc:
+        reason = f"{type(exc).__name__}: {str(exc)[:180]}"
+        logger.warning("OCR.space unavailable for %s; using local Tesseract fallback: %s", filename, reason)
+        try:
+            local = recognize_one_image(raw, filename, index)
+            sparse = recognize_sparse_text(raw, index)
+            grid = inspect_grid(raw)
+            grid["width"] = local["image_width"]
+            grid["height"] = local["image_height"]
+            # Use word-level boxes first; sparse-line boxes are a second chance
+            # when the normal page segmentation did not locate any text.
+            cell_map = map_sparse_text_to_cells(local.get("words", []), grid)
+            if not cell_map.get("rows"):
+                cell_map = map_sparse_text_to_cells(sparse, grid)
+            row_reports = [
+                {
+                    "row_index": row.get("row_index", ri),
+                    "status": "succeeded" if any((cell.get("text") or "").strip() for cell in row.get("cells", [])) else "needs_review",
+                    "word_count": sum(bool((cell.get("text") or "").strip()) for cell in row.get("cells", [])),
+                    "error": None if any((cell.get("text") or "").strip() for cell in row.get("cells", [])) else "لم تُقرأ كلمات في هذا الصف؛ راجع العلامات يدوياً.",
+                }
+                for ri, row in enumerate(cell_map.get("rows", []))
+            ]
+            cell_map["row_reports"] = row_reports
+            cell_map["error"] = (cell_map.get("error") or "") + " — استُخدمت قراءة محلية بديلة بعد تعذر OCR.space."
+            local.update({
+                "sparse_lines": sparse,
+                "grid": grid,
+                "cell_map": cell_map,
+                "rowwise": False,
+                "row_count": cell_map.get("row_count", 0),
+                "row_reports": row_reports,
+                "engine": "Tesseract Arabic + English (local fallback)",
+                "ocrspace_status": "local-fallback",
+                "fallback_reason": reason,
+            })
+            return local
+        except Exception as fallback_exc:
+            logger.exception("Local OCR fallback also failed for image %s", index)
+            raise RuntimeError(
+                "تعذرت قراءة الصورة عبر OCR.space والقراءة المحلية. "
+                f"OCR.space: {reason}. القراءة المحلية: {type(fallback_exc).__name__}: {str(fallback_exc)[:140]}"
+            ) from fallback_exc
+
+
 def _norm_student_name(value: str) -> str:
     import unicodedata
     value = unicodedata.normalize("NFKC", str(value or ""))
@@ -936,12 +985,17 @@ async def fill_workbook(
             if ws.cell(row, 2).value in (None, "") or ws.cell(row, 3).value in (None, ""):
                 raise ValueError(f"الصف {row} في صفحة {subject} لا يحتوي على تلميذ؛ أوقفنا الإدراج لتجنب إزاحة العلامات.")
             mark_cols = []
+            total_col = None
             for col in range(5, ws.max_column + 1):
-                heading = str(ws.cell(8, col).value or "")
+                heading = str(ws.cell(8, col).value or "").strip()
+                normalized_heading = re.sub(r"\\s+", " ", heading).lower()
                 code = ws.cell(7, col).value
-                if "ملاحظ" in heading or "obs" in heading.lower():
+                if "ملاحظ" in normalized_heading or "obs" in normalized_heading:
                     continue
-                if "/10" in heading or "/20" in heading or (code is not None and str(code).isdigit()):
+                if re.search(r"المجموع(?:\\s*(?:العام|الكلي|النهائي))?|\\btotal\\b|\\bsum\\b", normalized_heading):
+                    total_col = col
+                    continue
+                if "/10" in normalized_heading or "/20" in normalized_heading or (code is not None and str(code).isdigit()):
                     mark_cols.append(col)
             if len(mark_cols) != len(marks):
                 raise ValueError(f"عدد العلامات لا يطابق أعمدة صفحة {subject} في الصف {row}.")
@@ -958,6 +1012,20 @@ async def fill_workbook(
                 if current not in (None, "") and not allow_overwrite:
                     raise ValueError(f"توجد علامة سابقة في صفحة {subject}، الصف {row}. فعّل خيار الاستبدال بعد المراجعة.")
                 ws.cell(row, col).value = number
+            total_value = item.get("total")
+            if total_value is not None and str(total_value).strip() != "":
+                if total_col is None:
+                    raise ValueError(f"لم يتم العثور على عمود المجموع في صفحة {subject}.")
+                try:
+                    total_number = float(total_value)
+                except (TypeError, ValueError):
+                    raise ValueError("قيمة المجموع ليست رقماً صالحاً.")
+                if not 0 <= total_number <= 9999:
+                    raise ValueError("قيمة المجموع خارج النطاق المسموح.")
+                current_total = ws.cell(row, total_col).value
+                if current_total not in (None, "") and not allow_overwrite:
+                    raise ValueError(f"توجد قيمة مجموع سابقة في صفحة {subject}، الصف {row}. فعّل خيار الاستبدال بعد المراجعة.")
+                ws.cell(row, total_col).value = total_number
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -1014,7 +1082,7 @@ async def recognize_images(files: list[UploadFile] = File(...), subjects: list[s
             try:
                 if os.getenv("OCRSPACE_API_KEY"):
                     result = await run_in_threadpool(
-                        recognize_with_ocrspace_rowwise, raw, upload.filename or f"image-{index}", index
+                        recognize_with_ocrspace_or_local, raw, upload.filename or f"image-{index}", index
                     )
                 elif os.getenv("AZURE_DI_ENDPOINT") and os.getenv("AZURE_DI_KEY"):
                     result = await run_in_threadpool(
